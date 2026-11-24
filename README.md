@@ -475,18 +475,17 @@ rust-remote-desktop/
 
 ## 9. 许可证
 
-**待定**：仓库当前没有 `LICENSE` 文件，因此默认保留所有权利（all rights reserved），他人不能合法地复制、修改或再分发。
+本项目采用 [MIT License](LICENSE) 发布，Copyright (c) 2026 zhbmath。
 
-要作为标准开源项目发布，需要先确定许可证，例如：
-
-- `MIT`：最宽松、最常见，允许商用与闭源衍生，只需保留版权声明；
-- `Apache-2.0`：与 MIT 类似，额外包含明确的专利授权条款，适合有商业顾虑的场景；
-- `GPL-3.0`：衍生作品必须以 GPL 开源，限制闭源分发。
-
-请告诉我选择哪一个（或者你的组织有指定许可证），我会补上 `LICENSE` 文件并把本节替换为正式的许可证声明。
+你可以自由使用、修改、分发和商用，只需在副本中保留版权声明与许可声明；软件按「原样」提供，不附带任何明示或暗示的担保。
 
 ---
 
 ## 致谢
 
 依赖 [webrtc-rs](https://github.com/webrtc-rs/webrtc)、[warp](https://github.com/seanmonstar/warp)、[tokio](https://tokio.rs/)、[enigo](https://github.com/enigo-rs/enigo)、[arboard](https://github.com/1Password/arboard)、[cpal](https://github.com/RustAudio/cpal) 等开源项目；编码与音频采集由 [FFmpeg](https://ffmpeg.org/) 提供。
+
+---
+
+License: [MIT](LICENSE) © 2026 zhbmath
+
