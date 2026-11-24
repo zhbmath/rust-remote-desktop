@@ -284,7 +284,7 @@ Release 附件：
 
 说明：
 
-- CI 不修改 `.cargo/config.toml`，`+crt-static` 与 `Cargo.toml` 的 release profile（LTO、strip、panic=abort）原样生效；唯一的覆盖是把 crates 镜像从 `rsproxy.cn` 指向官方 index，只是加快依赖下载，不影响产物。
+- CI 不修改 `.cargo/config.toml`，`+crt-static`、crates 镜像与 `Cargo.toml` 的 release profile（LTO、strip、panic=abort）原样生效；构建命令就是 `cargo build --release --locked`，与本地一致。
 - 本机工具链是 `x86_64-pc-windows-gnu`（MinGW），CI 使用 runner 默认的 `x86_64-pc-windows-msvc`：两者静态 CRT 与 profile 相同，但不是同一个编译器。需要与本机完全一致时，请在本机执行 `cargo build --release --target x86_64-pc-windows-msvc`。
 - runner 没有 GPU、也没有交互式桌面会话，CI **只证明编译通过**，不会做采集/编码/WebRTC 的端到端验证；产物在目标机器上运行仍需安装 `ffmpeg`、具备可用显卡驱动与已登录的桌面会话。
 

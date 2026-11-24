@@ -41,11 +41,16 @@ jobs:
 
       - name: Build (release, online)
         shell: pwsh
-        # 仓库内的 .cargo/config.toml 保持原样：静态 CRT（+crt-static）等编译参数照旧生效，
-        # 因此 CI 产物与本机构建方式一致（profile 与链接方式相同）。
-        # 唯一覆盖：把 crates 镜像从 rsproxy.cn 指向官方 index，避免 GitHub runner 跨洋拉取依赖超时。
+        # 直接使用仓库内的 .cargo/config.toml：静态 CRT（+crt-static）等编译参数照旧生效，
+        # 依赖源也沿用其中的 crates 镜像，CI 产物与本机构建方式一致（profile 与链接方式相同）。
+        #
+        # 注意：不要再用 --config 把 source.rsproxy-sparse.registry 指向 sparse+https://index.crates.io/。
+        # 该 URL 就是 crates-io 本身的身份，cargo 会在开始编译前直接报错并退出：
+        #   error: source `rsproxy-sparse` defines source registry `crates-io`,
+        #          but that source is already defined by `crates-io`
+        #   note: Sources are not allowed to be defined multiple times.
         run: |
-          cargo build --release --locked --config "source.rsproxy-sparse.registry='sparse+https://index.crates.io/'"
+          cargo build --release --locked
 
       - name: Verify artifact and write SHA-256
         shell: pwsh
