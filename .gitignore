@@ -1,0 +1,72 @@
+# Sensitive files
+pass.txt
+*.secret
+*.key
+*.pem
+
+# Logs
+*.log
+audio_debug*.log
+rd_*.log
+rd_*.txt
+server.log
+server_stdout.log
+server_full.log
+security_result.txt
+
+# Archives
+*.zip
+*.tar.gz
+*.7z
+
+# Binaries (downloaded installers)
+rustup-init
+
+# Build artifacts
+target/
+*.exe
+*.dll
+*.pdb
+*.prev
+
+# Probe / scratch output
+.probe*
+probe_*/
+*.tmp
+
+# Deliverables and one-off scratch dirs (not part of the source repo)
+2026-11-16/
+venv/
+.screenshots/
+
+# Agent notes
+.trae/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+Thumbs.db
+desktop.ini
+
+# Debug scripts (one-off, not part of core project)
+check_*.py
+check_*.ps1
+debug_*.py
+deploy*.py
+deploy*.sh
+remote_*.py
+remote_*.sh
+find_display.py
+diagnostic.py
+file_server.py
+fix_cargo.js
+kill_all.ps1
+disable_defender.ps1
+enable_defender.ps1
+restart_dwm.ps1
+add_exclusion.ps1
+run_diagnostics.sh
+local_run.sh
+run_rd.bat

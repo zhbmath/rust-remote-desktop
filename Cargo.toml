@@ -1,0 +1,65 @@
+[package]
+name = "remote-desktop"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tokio = { version = "1.44", features = ["full"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+enigo = "0.2"
+local-ip-address = "0.6"
+anyhow = "1.0"
+warp = "0.3"
+webrtc = "0.12"
+bytes = "1"
+memchr = "2"
+opus-rs = "0.1"
+cpal = "0.18"
+ringbuf = "0.5"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+toml = "0.8"
+dirs = "5"
+arboard = "3"
+
+# Windows-specific dependencies
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Threading",
+    "Win32_Security",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Media_Audio",
+    "Win32_System_Ole",
+] }
+wasapi = "0.23"
+
+# Linux-specific dependencies
+[target.'cfg(target_os = "linux")'.dependencies]
+xcb = { version = "1.5", features = ["xlib_xcb", "composite", "damage", "xfixes"] }
+ashpd = { version = "0.9", default-features = false, features = ["tokio"] }
+pipewire = "0.6"
+spa_sys = { version = "0.6", package = "libspa-sys" }
+libc = "0.2"
+
+# macOS-specific dependencies
+[target.'cfg(target_os = "macos")'.dependencies]
+core-graphics = "0.24"
+core-foundation = "0.10"
+objc = "0.2"
+objc-foundation = "0.1"
+objc_id = "0.1"
+
+# 发布构建：单文件静态二进制（体积优化 + 去除调试符号）
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

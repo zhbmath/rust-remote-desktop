@@ -1,0 +1,1722 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>Remote Desktop - WebRTC</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { background: #000; overflow: hidden; font-family: system-ui, -apple-system, sans-serif; }
+        #container { position: relative; width: 100vw; height: 100vh; }
+        #screen { display: block; width: 100%; height: 100%; object-fit: contain; cursor: none; background: #111; }
+
+        /* Custom cursor */
+        #cursor { position: fixed; pointer-events: none; z-index: 15; display: none; width: 16px; height: 16px; }
+        #cursor svg { width: 100%; height: 100%; filter: drop-shadow(1px 1px 1px rgba(0,0,0,0.6)); }
+
+        /* ===== Notch (刘海) bar ===== */
+        #notch {
+            position: fixed; top: 0; left: 50%; transform: translateX(-50%);
+            z-index: 40; user-select: none;
+            display: flex; align-items: center; gap: 1px;
+            padding: 5px 8px; height: 34px;
+            background: rgba(20,20,20,0.88); backdrop-filter: blur(16px) saturate(180%);
+            border-radius: 0 0 14px 14px;
+            border: 1px solid rgba(255,255,255,0.08); border-top: none;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.6);
+            transition: opacity 0.4s ease, transform 0.4s ease;
+        }
+        #notch.hidden {
+            opacity: 0; transform: translateX(-50%) translateY(-100%);
+            pointer-events: none;
+        }
+        #notch:hover { /* stay visible when hovered */ }
+
+        /* Notch buttons */
+        .nbtn {
+            background: none; border: none; color: rgba(255,255,255,0.7);
+            cursor: pointer; font-size: 15px; width: 28px; height: 24px;
+            display: flex; align-items: center; justify-content: center;
+            border-radius: 6px; transition: all 0.15s;
+            position: relative;
+        }
+        .nbtn:hover { background: rgba(255,255,255,0.12); color: #fff; }
+        .nbtn:active { transform: scale(0.92); }
+
+        /* Close button - red accent */
+        .nbtn-close:hover { background: rgba(255,59,48,0.25); color: #ff3b30; }
+
+        /* Pin button - keeps notch always visible */
+        .nbtn-pin.active { color: #ffd60a; background: rgba(255,214,10,0.14); }
+        .nbtn-pin.active svg { fill: rgba(255,214,10,0.28); }
+        .nbtn-pin.active:hover { background: rgba(255,214,10,0.24); color: #ffe14d; }
+
+        /* Signal / quality indicator */
+        .nbtn-signal { position: relative; }
+        .signal-icon { display: flex; align-items: flex-end; gap: 1.5px; height: 14px; }
+        .signal-bar { width: 3px; border-radius: 1px; background: rgba(255,255,255,0.25); transition: background 0.3s; }
+        .signal-bar.active { background: #34c759; }
+        .signal-bar.warn { background: #ff9f0a; }
+        .signal-bar.bad { background: #ff3b30; }
+
+        /* Quality tooltip */
+        #signal-tooltip {
+            display: none; position: absolute; top: 42px; left: 50%; transform: translateX(-50%);
+            background: rgba(20,20,20,0.94); backdrop-filter: blur(12px);
+            border-radius: 10px; padding: 10px 14px; min-width: 200px;
+            border: 1px solid rgba(255,255,255,0.1);
+            box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+            color: rgba(255,255,255,0.85); font-size: 11px; line-height: 1.8;
+            pointer-events: none; white-space: nowrap;
+        }
+        .nbtn-signal:hover #signal-tooltip { display: block; }
+        .tt-row { display: flex; justify-content: space-between; }
+        .tt-label { color: rgba(255,255,255,0.45); }
+        .tt-val { color: #fff; font-variant-numeric: tabular-nums; }
+        .tt-val.good { color: #34c759; }
+        .tt-val.warn { color: #ff9f0a; }
+        .tt-val.bad { color: #ff3b30; }
+
+        /* Notch divider */
+        .ndivider { width: 1px; height: 16px; background: rgba(255,255,255,0.12); margin: 0 2px; }
+
+        /* ===== Vertical slider popup ===== */
+        .slider-popup {
+            display: none;
+            position: absolute;
+            top: 30px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(20,20,20,0.94);
+            backdrop-filter: blur(12px);
+            border-radius: 10px;
+            padding: 8px 10px 10px;
+            width: 56px;
+            align-items: center;
+            flex-direction: column;
+            border: 1px solid rgba(255,255,255,0.1);
+            box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+            z-index: 50;
+        }
+        .slider-popup.show {
+            display: flex;
+        }
+        .slider-val {
+            font-size: 9px;
+            color: rgba(255,255,255,0.7);
+            margin-bottom: 6px;
+            font-variant-numeric: tabular-nums;
+            text-align: center;
+            white-space: nowrap;
+            min-width: 32px;
+        }
+        .slider-track {
+            position: relative;
+            width: 6px;
+            height: 100px;
+            background: rgba(255,255,255,0.12);
+            border-radius: 3px;
+            cursor: pointer;
+            /* Expand clickable area without changing visual size */
+            margin: 0 12px;
+            padding: 0 10px;
+            box-sizing: content-box;
+            background-clip: content-box;
+        }
+        .slider-fill {
+            position: absolute;
+            bottom: 0;
+            left: 12px;
+            right: 12px;
+            width: calc(100% - 24px);
+            background: rgba(52,199,89,0.7);
+            border-radius: 3px;
+        }
+        .slider-thumb {
+            position: absolute;
+            left: 50%;
+            transform: translate(-50%, 50%);
+            width: 16px;
+            height: 16px;
+            background: #fff;
+            border-radius: 50%;
+            box-shadow: 0 1px 4px rgba(0,0,0,0.4);
+            cursor: grab;
+        }
+        .slider-thumb:active { cursor: grabbing; }
+
+        /* Error overlay */
+        #error { position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%);
+                 color: #f44; font-size: 14px; text-align: center; display: none;
+                 background: rgba(0,0,0,0.92); padding: 24px; border-radius: 12px; max-width: 80%; z-index: 50; }
+
+        /* First-frame loading overlay.  Transparent (the empty <video> is already
+           black), pointer-events:none so it never eats clicks / pointer drawing,
+           z-index below the custom cursor so the cursor stays visible. */
+        #loading {
+            position: fixed; inset: 0; z-index: 14;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            gap: 14px; pointer-events: none; user-select: none;
+            color: rgba(255,255,255,0.78);
+            opacity: 1; transition: opacity 0.45s ease;
+        }
+        #loading.hidden { opacity: 0; }
+        #loading .spin {
+            width: 34px; height: 34px; border-radius: 50%;
+            border: 2.5px solid rgba(255,255,255,0.16);
+            border-top-color: rgba(255,255,255,0.75);
+            animation: ld-spin 0.9s linear infinite;
+        }
+        #loading .spin.frozen { animation: none; border-top-color: #ff453a; }
+        #loading .ltext { font-size: 13px; letter-spacing: 0.02em; }
+        #loading .lsub  { font-size: 11px; color: rgba(255,255,255,0.42); }
+        @keyframes ld-spin { to { transform: rotate(360deg); } }
+        @media (prefers-reduced-motion: reduce) { #loading .spin { animation-duration: 2.6s; } }
+
+        /* Top hover zone for revealing the notch.  It is narrow and centred on
+           the bar: crossing the top edge anywhere else no longer pops it. */
+        #top-zone {
+            position: fixed; top: 0; left: 50%; transform: translateX(-50%);
+            width: min(640px, 92vw); height: 8px;
+            z-index: 39; /* just below notch */
+        }
+    </style>
+</head>
+<body>
+    <div id="container">
+        <video id="screen" autoplay playsinline></video>
+
+        <!-- First-frame loading indicator (removed once a real frame is shown) -->
+        <div id="loading" role="status" aria-live="polite">
+            <div class="spin"></div>
+            <div class="ltext" id="loading-text">正在连接</div>
+            <div class="lsub" id="loading-sub">首次画面准备中</div>
+        </div>
+
+        <!-- Top hover zone to reveal notch -->
+        <div id="top-zone"></div>
+
+        <!-- Notch bar -->
+        <div id="notch">
+            <!-- Pin toggle (leftmost): keep notch always visible / auto-hide -->
+            <button class="nbtn nbtn-pin" id="btn-pin" title="固定刘海（常显）">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 17v5"/>
+                    <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>
+                </svg>
+            </button>
+
+            <div class="ndivider"></div>
+
+            <!-- Fullscreen -->
+            <button class="nbtn" id="btn-fs" title="Fullscreen (F11)">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                    <path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/>
+                </svg>
+            </button>
+
+            <div class="ndivider"></div>
+
+            <!-- Audio mute/unmute with vertical slider popup -->
+            <button class="nbtn" id="btn-audio" title="Toggle Mute (M)">
+                <svg id="icon-unmuted" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3">
+                    <path d="M2 5.5h2.5L8 2.5v11L4.5 10.5H2a.5.5 0 01-.5-.5V6a.5.5 0 01.5-.5z"/>
+                    <path d="M10.5 5.5a3.5 3.5 0 010 5"/>
+                    <path d="M12 4a5.5 5.5 0 010 8"/>
+                </svg>
+                <svg id="icon-muted" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" style="display:none">
+                    <path d="M2 5.5h2.5L8 2.5v11L4.5 10.5H2a.5.5 0 01-.5-.5V6a.5.5 0 01.5-.5z"/>
+                    <line x1="10.5" y1="6" x2="14" y2="10" stroke="currentColor" stroke-width="1.3"/>
+                    <line x1="14" y1="6" x2="10.5" y2="10" stroke="currentColor" stroke-width="1.3"/>
+                </svg>
+                <!-- Volume slider popup -->
+                <div class="slider-popup" id="vol-slider-popup">
+                    <span class="slider-val" id="vol-slider-val">2.0x</span>
+                    <div class="slider-track" id="vol-slider-track">
+                        <div class="slider-fill" id="vol-slider-fill"></div>
+                        <div class="slider-thumb" id="vol-slider-thumb"></div>
+                    </div>
+                </div>
+            </button>
+
+            <div class="ndivider"></div>
+
+            <!-- Microphone toggle with vertical slider popup -->
+            <button class="nbtn" id="btn-mic" title="Toggle Microphone (N)">
+                <svg id="icon-mic-off" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3">
+                    <path d="M5 3a3 3 0 016 0v4a3 3 0 01-6 0V3z"/>
+                    <path d="M3.5 7a4.5 4.5 0 009 0"/>
+                    <path d="M8 11.5V14"/>
+                    <path d="M5.5 14h5"/>
+                    <line x1="2" y1="2" x2="14" y2="14" stroke="currentColor" stroke-width="1.5"/>
+                </svg>
+                <svg id="icon-mic-on" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" style="display:none">
+                    <path d="M5 3a3 3 0 016 0v4a3 3 0 01-6 0V3z"/>
+                    <path d="M3.5 7a4.5 4.5 0 009 0"/>
+                    <path d="M8 11.5V14"/>
+                    <path d="M5.5 14h5"/>
+                </svg>
+                <!-- Mic volume slider popup -->
+                <div class="slider-popup" id="mic-slider-popup">
+                    <span class="slider-val" id="mic-slider-val">1.0x</span>
+                    <div class="slider-track" id="mic-slider-track">
+                        <div class="slider-fill" id="mic-slider-fill"></div>
+                        <div class="slider-thumb" id="mic-slider-thumb"></div>
+                    </div>
+                </div>
+            </button>
+
+            <!-- Display selection -->
+            <button class="nbtn" id="btn-display" title="Select Display">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3">
+                    <rect x="1" y="3" width="14" height="9" rx="1"/>
+                    <path d="M5 14h6M8 12v2"/>
+                </svg>
+            </button>
+
+            <div class="ndivider"></div>
+
+            <button class="nbtn nbtn-signal" title="Connection Quality">
+                <div class="signal-icon">
+                    <div class="signal-bar" id="sig1" style="height:4px"></div>
+                    <div class="signal-bar" id="sig2" style="height:7px"></div>
+                    <div class="signal-bar" id="sig3" style="height:10px"></div>
+                    <div class="signal-bar" id="sig4" style="height:14px"></div>
+                </div>
+                <!-- Tooltip on hover -->
+                <div id="signal-tooltip">
+                    <div class="tt-row"><span class="tt-label">FPS / RTT</span><span class="tt-val" id="tt-fps-rtt">0 / -- ms</span></div>
+                    <div class="tt-row"><span class="tt-label">Resolution</span><span class="tt-val" id="tt-res">-</span></div>
+                    <div class="tt-row"><span class="tt-label">ServerEnc / ClientDec</span><span class="tt-val" id="tt-enc-dec">SW / SW</span></div>
+                    <div class="tt-row"><span class="tt-label">Audio</span><span class="tt-val" id="tt-audio">-</span></div>
+                    <div class="tt-row" id="tt-mic-row" style="display:none"><span class="tt-label">Microphone</span><span class="tt-val" id="tt-mic">waiting</span></div>
+                    <div class="tt-row"><span class="tt-label">Transport</span><span class="tt-val" id="tt-transport">WebRTC</span></div>
+                </div>
+            </button>
+
+            <div class="ndivider"></div>
+
+            <!-- Close / Disconnect -->
+            <button class="nbtn nbtn-close" id="btn-close" title="Disconnect">
+                <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8">
+                    <path d="M3 3l8 8M11 3l-8 8"/>
+                </svg>
+            </button>
+        </div>
+
+        <div id="error"></div>
+
+        <!-- Custom cursor -->
+        <div id="cursor">
+            <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                <path d="M4 2 L4 20 L9.5 15 L14.5 22 L17.5 20.5 L12.5 13.5 L19 13 Z"
+                      fill="white" stroke="black" stroke-width="1.2" stroke-linejoin="round"/>
+            </svg>
+        </div>
+    </div>
+    <script>
+    (() => {
+        const video = document.getElementById('screen');
+        const $ = id => document.getElementById(id);
+        const notch = $('notch');
+        const topZone = $('top-zone');
+
+        let _fps = 0, _rtt = 0, _res = '-', _status = 'connecting';
+        let _serverEncode = 'SW', _clientDecode = 'SW';
+        let _audioTrack = false;
+        let _muted = true;
+        let _password = (() => { try { return sessionStorage.getItem('rd_pw') || ''; } catch (_) { return ''; } })();
+        let _audioGain = 2.0; // Default 2x gain (WASAPI loopback is often quiet)
+        let _audioCtx = null;
+        let _gainNode = null;
+        let _audioSourceNode = null;
+        let _webAudioActive = false;
+
+        let _audioRate = 0;
+        let _audioBytesLast = 0;
+        let _audioBytesTime = 0;
+
+        // Microphone uplink: real packetsSent/bytesSent from the outbound audio
+        // RTP stat in pc.getStats().  The row exists only while such a stat is
+        // present, i.e. while a mic track is actually being sent.
+        let _micRowShown = false;
+        let _micPps = 0;
+        let _micRate = 0;
+        let _micPacketsLast = 0;
+        let _micBytesLast = 0;
+        let _micSampleTime = 0;
+
+        // Client-side latency diagnostics (only logged when ?debug or rdp.debug=1)
+        let _dbg = false;
+        try {
+            _dbg = new URLSearchParams(location.search).has('debug')
+                || localStorage.getItem('rdp.debug') === '1';
+        } catch (_) {}
+        let _videoJbMs = 0;
+        let _framesDecoded = 0;
+        let _framesDropped = 0;
+        // Per-interval playout delay + decoder backlog (the cumulative
+        // jitterBufferDelay average hides what the buffer is doing right now).
+        let _jbPrevDelay = 0, _jbPrevCount = 0, _jbInst = 0;
+        let _framesReceived = 0, _recvGap = 0, _decodeMs = 0, _hint = '-';
+
+        // ---- glass-to-glass measurement (RD_TIMECODE=1 on the server) ----
+        // The server burns its capture time into a 17-block strip at the
+        // top-left of every frame.  Reading it back from the decoded frame
+        // gives capture -> decode -> present for that exact frame.
+        const TC_W = 136, TC_H = 8;
+        let _g2g = [];
+        let _g2gP50 = 0, _g2gP95 = 0;
+        let _latEl = null;
+        if (_dbg) {
+            _latEl = document.createElement('div');
+            _latEl.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:99999;'
+                + 'font:12px/1.4 monospace;color:#7CFC00;background:rgba(0,0,0,.72);'
+                + 'padding:4px 7px;border-radius:4px;pointer-events:none;white-space:pre';
+            _latEl.textContent = 'lat: waiting for frames';
+            document.body.appendChild(_latEl);
+        }
+        const _tcCanvas = document.createElement('canvas');
+        _tcCanvas.width = TC_W;
+        _tcCanvas.height = TC_H;
+        const _tcCtx = _tcCanvas.getContext('2d', { willReadFrequently: true });
+        function decodeTimecode() {
+            if (!video.videoWidth) return -1;
+            try {
+                _tcCtx.drawImage(video, 0, 0, TC_W, TC_H, 0, 0, TC_W, TC_H);
+                const d = _tcCtx.getImageData(0, 0, TC_W, TC_H).data;
+                const bit = i => d[(4 * TC_W + i * 8 + 4) * 4] > 128;
+                if (!bit(16)) return -1;       // marker block must be white
+                let v = 0;
+                for (let i = 0; i < 16; i++) if (bit(i)) v |= (1 << i);
+                return v;
+            } catch (e) { return -1; }
+        }
+        function tcLoop() {
+            const ts = decodeTimecode();
+            if (ts >= 0) {
+                let age = (Date.now() - ts) % 65536;
+                if (age < 0) age += 65536;
+                if (age < 10000) {
+                    _g2g.push(age);
+                    if (_g2g.length > 600) _g2g.shift();
+                }
+            }
+            if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(tcLoop);
+        }
+        function pct(arr, q) {
+            if (!arr.length) return 0;
+            const a = arr.slice().sort((x, y) => x - y);
+            return a[Math.min(a.length - 1, Math.round((a.length - 1) * q))];
+        }
+        if (_dbg && video.requestVideoFrameCallback) video.requestVideoFrameCallback(tcLoop);
+
+        // Mic state
+        let _micEnabled = false;
+        let _micSender = null;
+        let _micStream = null;
+        let _micGain = 1.0;  // Mic gain range [0.5, 4.0]
+        let _micGainNode = null;
+        let _micAudioCtx = null;
+        let _micSourceNode = null;
+        let _micDestNode = null;
+
+        // Slider auto-hide timers
+        let _volSliderTimer = null;
+        let _micSliderTimer = null;
+        let _sliderDragging = false; // global: don't close sliders while dragging
+
+        function dlog(msg) {
+            console.log('[rdp] ' + msg);
+        }
+
+        function fail(msg) {
+            $('error').style.display = 'block';
+            $('error').innerHTML = msg;
+        }
+
+        // ========================================
+        // Vertical slider helper
+        // ========================================
+        const SLIDER_TRACK_H = 100; // must match CSS .slider-track height
+
+        // Map gain to 0..1 ratio (for fill height & thumb position)
+        function gainToRatio(gain, min, max) {
+            return (gain - min) / (max - min);
+        }
+
+        // Map 0..1 ratio to gain
+        function ratioToGain(ratio, min, max) {
+            return min + ratio * (max - min);
+        }
+
+        // Update slider visual from gain value
+        function updateSliderVisual(popupId, fillId, thumbId, valId, gain, min, max) {
+            const ratio = gainToRatio(gain, min, max);
+            const fillH = Math.round(ratio * SLIDER_TRACK_H);
+            const thumbBottom = fillH;
+            $(fillId).style.height = fillH + 'px';
+            $(thumbId).style.bottom = thumbBottom + 'px';
+            $(valId).textContent = gain.toFixed(1) + 'x';
+        }
+
+        // Setup drag handling for a vertical slider
+        function setupSliderDrag(trackId, fillId, thumbId, popupId, min, max, getGain, setGain) {
+            let dragging = false;
+
+            function startDrag(e) {
+                e.preventDefault();
+                e.stopPropagation();
+                dragging = true;
+                _sliderDragging = true;
+                handleMove(e);
+                document.addEventListener('mousemove', handleMove);
+                document.addEventListener('mouseup', stopDrag);
+                document.addEventListener('touchmove', handleMove, { passive: false });
+                document.addEventListener('touchend', stopDrag);
+            }
+
+            function handleMove(e) {
+                if (!dragging) return;
+                e.preventDefault();
+                const track = $(trackId);
+                const rect = track.getBoundingClientRect();
+                const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+                // Inverted: top of track = max, bottom = min
+                let ratio = 1.0 - (clientY - rect.top) / rect.height;
+                ratio = Math.max(0, Math.min(1, ratio));
+                const newGain = ratioToGain(ratio, min, max);
+                setGain(newGain);
+            }
+
+            function stopDrag() {
+                dragging = false;
+                _sliderDragging = false;
+                document.removeEventListener('mousemove', handleMove);
+                document.removeEventListener('mouseup', stopDrag);
+                document.removeEventListener('touchmove', handleMove);
+                document.removeEventListener('touchend', stopDrag);
+            }
+
+            $(trackId).addEventListener('mousedown', startDrag);
+            $(thumbId).addEventListener('mousedown', startDrag);
+            $(trackId).addEventListener('touchstart', startDrag, { passive: false });
+            $(thumbId).addEventListener('touchstart', startDrag, { passive: false });
+        }
+
+        // Show / hide slider popup with auto-hide timer
+        function showSliderPopup(popupId, timerRef, onTimer) {
+            // Close other slider first
+            closeSliderPopup(popupId === 'vol-slider-popup' ? 'mic-slider-popup' : 'vol-slider-popup');
+            $(popupId).classList.add('show');
+            resetSliderTimer(popupId, timerRef, onTimer);
+        }
+
+        function closeSliderPopup(popupId) {
+            $(popupId).classList.remove('show');
+        }
+
+        function resetSliderTimer(popupId, timerRef, onTimer) {
+            if (onTimer) clearTimeout(onTimer);
+            const timer = setTimeout(() => {
+                if (!_sliderDragging) closeSliderPopup(popupId);
+                else resetSliderTimer(popupId, null, null); // retry later if still dragging
+            }, 8000);
+            if (popupId === 'vol-slider-popup') _volSliderTimer = timer;
+            else _micSliderTimer = timer;
+            return timer;
+        }
+
+        // ========================================
+        // Audio control with Web Audio API gain
+        // ========================================
+        function tryActivateWebAudio() {
+            if (_webAudioActive || !_audioTrack) return;
+            try {
+                let audioTracks = video.srcObject ? video.srcObject.getAudioTracks() : [];
+                if (audioTracks.length === 0) return;
+
+                // Must unmute video BEFORE creating MediaStreamSource,
+                // otherwise Chrome may stop decoding audio tracks and starve the source
+                video.muted = false;
+
+                _audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                let audioMs = new MediaStream(audioTracks);
+                _audioSourceNode = _audioCtx.createMediaStreamSource(audioMs);
+                _gainNode = _audioCtx.createGain();
+                _gainNode.gain.value = _audioGain;
+                _audioSourceNode.connect(_gainNode);
+                _gainNode.connect(_audioCtx.destination);
+
+                // Mute video element's direct audio output (Web Audio handles it now)
+                video.volume = 0;
+                _webAudioActive = true;
+                dlog('Web Audio API gain activated: gain=' + _audioGain + 'x, ctx.state=' + _audioCtx.state);
+            } catch(e) {
+                dlog('Web Audio API failed, using video.volume: ' + e.message);
+                _webAudioActive = false;
+                video.volume = 1.0;
+            }
+        }
+
+        function toggleMute() {
+            _muted = !_muted;
+            if (_muted) {
+                if (_webAudioActive && _gainNode) {
+                    _gainNode.gain.value = 0;
+                } else {
+                    video.muted = true;
+                }
+                closeSliderPopup('vol-slider-popup');
+            } else {
+                // Always unmute video element first to ensure Chrome decodes audio
+                video.muted = false;
+
+                if (!_webAudioActive) tryActivateWebAudio();
+                if (_webAudioActive && _gainNode) {
+                    _gainNode.gain.value = _audioGain;
+                    if (_audioCtx && _audioCtx.state === 'suspended') {
+                        _audioCtx.resume();
+                    }
+                } else {
+                    video.volume = Math.min(_audioGain, 1.0);
+                }
+                video.play().catch(e => dlog('play after unmute error: ' + e.message));
+                updateVolSliderVisual();
+                showSliderPopup('vol-slider-popup', _volSliderTimer);
+            }
+            updateAudioIcon();
+            updateTooltip();
+            dlog('audio ' + (_muted ? 'muted' : 'unmuted') + ', gain=' + (_muted ? 0 : _audioGain) + ', webAudio=' + _webAudioActive);
+        }
+
+        function setAudioGain(gain) {
+            _audioGain = Math.max(0.5, Math.min(8.0, gain));
+            if (_webAudioActive && _gainNode && !_muted) {
+                _gainNode.gain.value = _audioGain;
+            } else if (!_muted) {
+                video.volume = Math.min(_audioGain, 1.0);
+            }
+            updateVolSliderVisual();
+            updateTooltip();
+            dlog('audio gain adjusted to ' + _audioGain.toFixed(1) + 'x');
+        }
+
+        function adjustGain(delta) {
+            setAudioGain(_audioGain + delta);
+            // Show & refresh slider if unmuted
+            if (!_muted) {
+                showSliderPopup('vol-slider-popup', _volSliderTimer);
+            }
+        }
+
+        function updateVolSliderVisual() {
+            updateSliderVisual('vol-slider-popup', 'vol-slider-fill', 'vol-slider-thumb', 'vol-slider-val', _audioGain, 0.5, 8.0);
+        }
+
+        function updateAudioIcon() {
+            $('icon-unmuted').style.display = _muted ? 'none' : 'block';
+            $('icon-muted').style.display = _muted ? 'block' : 'none';
+        }
+
+        $('btn-audio').addEventListener('click', (e) => {
+            // Don't toggle if clicking inside the slider popup
+            if (e.target.closest('.slider-popup')) return;
+            toggleMute();
+        });
+
+        // Setup audio volume slider drag
+        setupSliderDrag('vol-slider-track', 'vol-slider-fill', 'vol-slider-thumb', 'vol-slider-popup', 0.5, 8.0,
+            () => _audioGain,
+            (gain) => {
+                setAudioGain(gain);
+                resetSliderTimer('vol-slider-popup', _volSliderTimer);
+            }
+        );
+
+        // Keep volume slider alive on interaction
+        $('vol-slider-popup').addEventListener('mousedown', (e) => {
+            resetSliderTimer('vol-slider-popup', _volSliderTimer);
+        });
+        $('vol-slider-popup').addEventListener('touchstart', (e) => {
+            resetSliderTimer('vol-slider-popup', _volSliderTimer);
+        });
+
+        // Audio starts muted
+        video.muted = true;
+        updateAudioIcon();
+        updateVolSliderVisual();
+
+        // ========================================
+        // Microphone control with Web Audio gain
+        // ========================================
+        async function toggleMic() {
+            if (!_micEnabled) {
+                try {
+                    _micStream = await navigator.mediaDevices.getUserMedia({
+                        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+                    });
+                    let micTrack = _micStream.getAudioTracks()[0];
+                    dlog('mic: getUserMedia ok, track kind=' + micTrack.kind + ' readyState=' + micTrack.readyState + ' label=' + micTrack.label);
+
+                    // Build Web Audio chain: Source → GainNode → Destination
+                    _micAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                    dlog('mic: AudioContext state=' + _micAudioCtx.state + ' sampleRate=' + _micAudioCtx.sampleRate);
+                    _micSourceNode = _micAudioCtx.createMediaStreamSource(_micStream);
+                    _micGainNode = _micAudioCtx.createGain();
+                    _micGainNode.gain.value = _micGain;
+                    _micDestNode = _micAudioCtx.createMediaStreamDestination();
+                    _micSourceNode.connect(_micGainNode);
+                    _micGainNode.connect(_micDestNode);
+
+                    let processedTrack = _micDestNode.stream.getAudioTracks()[0];
+                    dlog('mic: processedTrack readyState=' + processedTrack.readyState);
+
+                    // Check existing transceivers before addTrack
+                    let transceivers = pc.getTransceivers();
+                    dlog('mic: existing transceivers=' + transceivers.length);
+                    transceivers.forEach((t, i) => {
+                        dlog('mic: transceiver[' + i + '] mid=' + t.mid + ' dir=' + t.direction + ' currentDir=' + t.currentDirection +
+                             ' senderTrack=' + (t.sender.track ? t.sender.track.kind : 'null') +
+                             ' receiverTrack=' + (t.receiver.track ? t.receiver.track.kind : 'null'));
+                    });
+
+                    // Reuse the audio transceiver that the initial offer already
+                    // negotiated.  addTrack() here would create a SECOND audio
+                    // transceiver (verified: packetsSent stays 0 forever), and
+                    // this app has no renegotiation, so the mic would never be
+                    // sent.  replaceTrack() on the negotiated sender needs no
+                    // renegotiation and starts sending immediately.
+                    const atx = pc.getTransceivers().find(t =>
+                        t.receiver && t.receiver.track && t.receiver.track.kind === 'audio');
+                    if (!atx) throw new Error('no negotiated audio transceiver');
+                    dlog('mic: using transceiver dir=' + atx.direction + ' currentDir=' + atx.currentDirection);
+                    await atx.sender.replaceTrack(processedTrack);
+                    _micSender = atx.sender;
+                    atx.direction = 'sendrecv';
+                    _micEnabled = true;
+                    dlog('mic: replaceTrack ok, sender.track=' + (_micSender.track ? _micSender.track.kind : 'null'));
+                    setMicRowVisible(true);
+
+                    // Re-check transceivers after replaceTrack
+                    transceivers = pc.getTransceivers();
+                    transceivers.forEach((t, i) => {
+                        dlog('mic: after replaceTrack transceiver[' + i + '] mid=' + t.mid + ' dir=' + t.direction + ' currentDir=' + t.currentDirection +
+                             ' senderTrack=' + (t.sender.track ? t.sender.track.kind : 'null'));
+                    });
+
+                    // Resume AudioContext if suspended
+                    if (_micAudioCtx.state === 'suspended') {
+                        dlog('mic: AudioContext suspended, resuming...');
+                        await _micAudioCtx.resume();
+                        dlog('mic: AudioContext resumed, state=' + _micAudioCtx.state);
+                    }
+
+                    // Show mic slider
+                    updateMicSliderVisual();
+                    showSliderPopup('mic-slider-popup', _micSliderTimer);
+
+                    dlog('microphone enabled with gain chain, sender added');
+                } catch(e) {
+                    const why = !navigator.mediaDevices
+                        ? 'microphone needs a secure context: open the page via https or localhost (plain http on a LAN IP hides navigator.mediaDevices)'
+                        : e.name === 'NotAllowedError' ? 'microphone permission denied'
+                        : e.name === 'NotFoundError' ? 'no microphone device found'
+                        : e.name === 'NotReadableError' ? 'microphone is busy in another application'
+                        : e.message;
+                    dlog('microphone access denied or failed: ' + why + ' [' + (e.name || 'Error') + ']');
+                    console.warn('[mic] ' + why);
+                    const mb = $('btn-mic');
+                    if (mb) mb.title = 'Microphone unavailable — ' + why;
+                    _micStream = null;
+                    _micSender = null;
+                    _micEnabled = false;
+                    setMicRowVisible(false);
+                }
+            } else {
+                // Disable mic
+                const s = _micSender;
+                if (s) { s.replaceTrack(null).catch(() => {}); _micSender = null; }
+                if (_micStream) { _micStream.getTracks().forEach(t => t.stop()); _micStream = null; }
+                if (_micAudioCtx) { _micAudioCtx.close().catch(() => {}); _micAudioCtx = null; }
+                _micGainNode = null;
+                _micSourceNode = null;
+                _micDestNode = null;
+                _micEnabled = false;
+                setMicRowVisible(false);
+                closeSliderPopup('mic-slider-popup');
+                dlog('microphone disabled');
+            }
+            updateMicIcon();
+            updateTooltip();
+        }
+
+        function setMicGain(gain) {
+            _micGain = Math.max(0.5, Math.min(4.0, gain));
+            if (_micGainNode && _micAudioCtx && _micAudioCtx.state !== 'closed') {
+                _micGainNode.gain.value = _micGain;
+            }
+            updateMicSliderVisual();
+            dlog('mic gain adjusted to ' + _micGain.toFixed(1) + 'x');
+        }
+
+        function updateMicSliderVisual() {
+            updateSliderVisual('mic-slider-popup', 'mic-slider-fill', 'mic-slider-thumb', 'mic-slider-val', _micGain, 0.5, 4.0);
+        }
+
+        function updateMicIcon() {
+            $('icon-mic-on').style.display = _micEnabled ? 'block' : 'none';
+            $('icon-mic-off').style.display = _micEnabled ? 'none' : 'block';
+        }
+
+        $('btn-mic').addEventListener('click', (e) => {
+            if (e.target.closest('.slider-popup')) return;
+            toggleMic();
+        });
+
+        // Setup mic volume slider drag
+        setupSliderDrag('mic-slider-track', 'mic-slider-fill', 'mic-slider-thumb', 'mic-slider-popup', 0.5, 4.0,
+            () => _micGain,
+            (gain) => {
+                setMicGain(gain);
+                resetSliderTimer('mic-slider-popup', _micSliderTimer);
+            }
+        );
+
+        // Keep mic slider alive on interaction
+        $('mic-slider-popup').addEventListener('mousedown', (e) => {
+            resetSliderTimer('mic-slider-popup', _micSliderTimer);
+        });
+        $('mic-slider-popup').addEventListener('touchstart', (e) => {
+            resetSliderTimer('mic-slider-popup', _micSliderTimer);
+        });
+
+        updateMicSliderVisual();
+
+        // Display selection: load display list and show picker
+        $('btn-display').addEventListener('click', async () => {
+            try {
+                const resp = await fetch('/displays?password=' + encodeURIComponent(_password));
+                const displays = await resp.json();
+                if (!displays.length) {
+                    alert('No displays available or multi-display not supported on this platform.');
+                    return;
+                }
+                const names = displays.map((d, i) =>
+                    `${i + 1}: ${d.width}x${d.height}${d.primary ? ' (primary)' : ''}`
+                ).join('\n');
+                const idx = prompt(`Select display:\n${names}`, '1');
+                if (idx === null) return;
+                const display = displays[parseInt(idx) - 1];
+                if (!display) return;
+                await fetch('/select-display?password=' + encodeURIComponent(_password), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ id: display.id })
+                });
+                dlog('switched to display ' + display.id);
+            } catch(e) {
+                alert('Failed to load displays: ' + e.message);
+            }
+        });
+
+        // ========================================
+        // Click outside to close sliders (with delay to avoid closing during drag)
+        // ========================================
+        document.addEventListener('mousedown', (e) => {
+            if (_sliderDragging) return;
+            setTimeout(() => {
+                if (_sliderDragging) return;
+                if (!e.target.closest('#btn-audio') && !e.target.closest('#vol-slider-popup')) {
+                    closeSliderPopup('vol-slider-popup');
+                }
+                if (!e.target.closest('#btn-mic') && !e.target.closest('#mic-slider-popup')) {
+                    closeSliderPopup('mic-slider-popup');
+                }
+            }, 100);
+        });
+
+        // Hover on slider popup keeps it visible
+        ['vol-slider-popup', 'mic-slider-popup'].forEach(id => {
+            $(id).addEventListener('mouseenter', () => {
+                if (id === 'vol-slider-popup') clearTimeout(_volSliderTimer);
+                else clearTimeout(_micSliderTimer);
+            });
+            $(id).addEventListener('mouseleave', () => {
+                resetSliderTimer(id, null, null);
+            });
+        });
+
+        // ========================================
+        // Notch auto-hide / reveal
+        // ========================================
+        let notchHideTimer = null;
+        let notchPinned = false;   // 鼠标悬停时临时固定
+        let notchLocked = false;   // 别针开关：一直显示
+
+        function showNotch() {
+            notch.classList.remove('hidden');
+            clearTimeout(notchHideTimer);
+        }
+
+        function scheduleHideNotch() {
+            clearTimeout(notchHideTimer);
+            if (notchPinned || notchLocked) return;
+            notchHideTimer = setTimeout(() => {
+                if (!notchPinned && !notchLocked) notch.classList.add('hidden');
+            }, 3000);
+        }
+
+        topZone.addEventListener('mouseenter', showNotch);
+        // (The old "any mouse move within the top 30px band reveals the notch"
+        // listener was removed: it fired across the whole top edge, so the bar
+        // popped up even when the pointer was nowhere near it.  The centred
+        // #top-zone above is now the only reveal trigger.)
+        notch.addEventListener('mouseenter', () => { notchPinned = true; showNotch(); });
+        notch.addEventListener('mouseleave', () => { notchPinned = false; scheduleHideNotch(); });
+
+        // 别针开关：控制刘海「一直显示 / 自动隐藏」，状态记在 localStorage
+        const pinBtn = $('btn-pin');
+
+        function applyNotchLock(locked) {
+            notchLocked = locked;
+            pinBtn.classList.toggle('active', locked);
+            pinBtn.title = locked ? '取消固定（自动隐藏）' : '固定刘海（常显）';
+            try { localStorage.setItem('rdp.notchLocked', locked ? '1' : '0'); } catch (e) {}
+            if (locked) showNotch();
+            else scheduleHideNotch();
+        }
+
+        pinBtn.addEventListener('click', () => applyNotchLock(!notchLocked));
+
+        let _savedNotchLock = false;
+        try { _savedNotchLock = localStorage.getItem('rdp.notchLocked') === '1'; } catch (e) {}
+        showNotch();
+        applyNotchLock(_savedNotchLock);
+
+        // ========================================
+        // Notch button handlers
+        // ========================================
+        function toggleFullscreen() {
+            if (document.fullscreenElement) {
+                document.exitFullscreen();
+            } else {
+                document.documentElement.requestFullscreen().catch(() => {});
+            }
+        }
+        $('btn-fs').addEventListener('click', toggleFullscreen);
+        $('btn-close').addEventListener('click', () => {
+            // Disconnect = soft reconnect.  Reloading the page would unload the
+            // document and drop the browser out of fullscreen; negotiating a new
+            // peer connection keeps the page (and fullscreen) alive.  The overlay
+            // spells out that the session was closed before it comes back.
+            if (pc) { try { pc.close(); } catch (_) {} pc = null; }
+            video.srcObject = null;
+            updateStatus('disconnected');
+            _everFrame = false;   // let the loading overlay show a second time
+            showLoading('已断开连接', '正在重新连接，请稍候…');
+            // Long enough for the "disconnected" state to actually register,
+            // short enough that the picture is back in about a second.
+            scheduleReconnect(1500);
+        });
+
+        document.addEventListener('fullscreenchange', () => {
+            updateStatus(document.fullscreenElement ? 'fullscreen' : 'windowed');
+        });
+        video.addEventListener('dblclick', e => { e.preventDefault(); });
+
+        // ========================================
+        // Signal quality indicator
+        // ========================================
+        function updateSignal() {
+            const bars = [$('sig1'), $('sig2'), $('sig3'), $('sig4')];
+            let level = 0;
+            if (_status === 'disconnected') { level = 0; }
+            else if (_fps >= 50) { level = 4; }
+            else if (_fps >= 30) { level = 3; }
+            else if (_fps >= 15) { level = 2; }
+            else if (_fps > 0) { level = 1; }
+            const cls = level >= 3 ? 'active' : level >= 2 ? 'warn' : level >= 1 ? 'bad' : '';
+            bars.forEach((bar, i) => { bar.className = 'signal-bar' + (i < level ? ' ' + cls : ''); });
+        }
+
+        // ========================================
+        // Status update helper
+        // ========================================
+        // There is no Status row in the tooltip any more; `_status` is kept
+        // because the signal bars use it (disconnected -> zero bars).
+        function updateStatus(s) {
+            _status = s;
+            updateSignal();
+        }
+
+        // ========================================
+        // First-frame loading overlay
+        // ========================================
+        // Shown until the first decoded frame is actually presented.  Driven by
+        // requestVideoFrameCallback (the only reliable "frame is on screen"
+        // signal); `loadeddata` is a secondary trigger for browsers without it.
+        let _loadingDone = false;
+        let _everFrame = false;
+        let _loadingTimer = null;
+
+        function showLoading(text, sub) {
+            if (_everFrame) return;
+            const el = $('loading');
+            if (!el) return;
+            _loadingDone = false;
+            el.style.display = 'flex';
+            el.classList.remove('hidden');
+            $('loading-text').textContent = text || '正在连接';
+            $('loading-sub').textContent = sub || '首次画面准备中';
+            const spin = el.querySelector('.spin');
+            if (spin) spin.classList.remove('frozen');
+        }
+
+        function failLoading(text, sub) {
+            if (_everFrame) return;
+            const el = $('loading');
+            if (!el) return;
+            _loadingDone = false;
+            el.style.display = 'flex';
+            el.classList.remove('hidden');
+            $('loading-text').textContent = text || '连接失败';
+            $('loading-sub').textContent = sub || '正在自动重试…';
+            const spin = el.querySelector('.spin');
+            if (spin) spin.classList.add('frozen');
+            if (_loadingTimer) { clearTimeout(_loadingTimer); _loadingTimer = null; }
+        }
+
+        // Fade out and detach once a real frame is on screen.
+        function hideLoading() {
+            _everFrame = true;
+            if (_loadingTimer) { clearTimeout(_loadingTimer); _loadingTimer = null; }
+            const el = $('loading');
+            if (!el || _loadingDone) return;
+            _loadingDone = true;
+            el.classList.add('hidden');
+            setTimeout(() => {
+                if (el.classList.contains('hidden')) el.style.display = 'none';
+            }, 500);
+        }
+
+        function armLoadingTimeout(ms) {
+            if (_everFrame) return;
+            if (_loadingTimer) clearTimeout(_loadingTimer);
+            _loadingTimer = setTimeout(() => {
+                failLoading('连接超时', '未收到画面，正在自动重试…');
+            }, ms || 15000);
+        }
+
+        function updateTooltip() {
+            const rttStr = _rtt > 0 ? `${_rtt}ms` : '--';
+            const fpsRttEl = $('tt-fps-rtt');
+            fpsRttEl.textContent = `${_fps} / ${rttStr}`;
+            fpsRttEl.className = 'tt-val ' + (_fps >= 50 && _rtt <= 20 ? 'good' : _fps >= 25 && _rtt <= 50 ? 'warn' : 'bad');
+            $('tt-res').textContent = _res;
+            const encDecEl = $('tt-enc-dec');
+            encDecEl.textContent = `${_serverEncode} / ${_clientDecode}`;
+            const encHw = _serverEncode === 'HW';
+            const decHw = _clientDecode === 'HW';
+            encDecEl.className = 'tt-val ' + (encHw && decHw ? 'good' : encHw || decHw ? 'warn' : '');
+            const audioEl = $('tt-audio');
+            if (_audioTrack) {
+                if (_muted) {
+                    audioEl.textContent = 'muted';
+                    audioEl.className = 'tt-val warn';
+                } else if (_audioRate > 0) {
+                    audioEl.textContent = _audioRate.toFixed(1) + ' KB/s';
+                    audioEl.className = 'tt-val good';
+                } else {
+                    audioEl.textContent = 'waiting';
+                    audioEl.className = 'tt-val warn';
+                }
+            } else {
+                audioEl.textContent = 'no track';
+                audioEl.className = 'tt-val';
+            }
+            const micRow = $('tt-mic-row');
+            if (micRow) {
+                if (_micRowShown) {
+                    const micEl = $('tt-mic');
+                    if (_micRate > 0) {
+                        micEl.textContent = Math.round(_micPps) + ' pps · ' + _micRate.toFixed(1) + ' KB/s';
+                        micEl.className = 'tt-val good';
+                    } else {
+                        micEl.textContent = 'waiting';
+                        micEl.className = 'tt-val warn';
+                    }
+                    micRow.style.display = '';
+                } else {
+                    micRow.style.display = 'none';
+                }
+            }
+            updateSignal();
+        }
+
+        // Show/hide the Microphone row.  Off also clears the sampled values so
+        // a later session never shows numbers from a previous mic.
+        function setMicRowVisible(on) {
+            _micRowShown = !!on;
+            if (!on) {
+                _micPps = 0;
+                _micRate = 0;
+                _micPacketsLast = 0;
+                _micBytesLast = 0;
+                _micSampleTime = 0;
+            }
+            updateTooltip();
+        }
+
+        // ========================================
+        // Detect client hardware H.264 decode
+        // ========================================
+        function detectHWDecode() {
+            if ('mediaCapabilities' in navigator) {
+                const config = {
+                    type: 'webrtc',
+                    video: {
+                        contentType: 'video/h264',
+                        width: 1440,
+                        height: 900,
+                        bitrate: 15000000,
+                        framerate: 60
+                    }
+                };
+                navigator.mediaCapabilities.decodingInfo(config).then(info => {
+                    if (info.supported) {
+                        _clientDecode = info.powerEfficient ? 'HW' : 'SW';
+                    } else {
+                        _clientDecode = 'SW';
+                    }
+                    updateTooltip();
+                    dlog('client decode: ' + _clientDecode);
+                }).catch(() => {
+                    const fallback = {
+                        type: 'media-source',
+                        video: {
+                            contentType: 'video/h264',
+                            width: 1440,
+                            height: 900,
+                            bitrate: 15000000,
+                            framerate: 60
+                        }
+                    };
+                    navigator.mediaCapabilities.decodingInfo(fallback).then(info => {
+                        _clientDecode = info.supported && info.powerEfficient ? 'HW' : 'SW';
+                        updateTooltip();
+                    }).catch(() => {
+                        _clientDecode = 'SW';
+                        updateTooltip();
+                    });
+                });
+            } else {
+                _clientDecode = 'SW';
+                updateTooltip();
+            }
+        }
+
+        // ========================================
+        // WebRTC
+        // ========================================
+        let pc = null;
+        let _reconnectTimer = null;
+
+        // Single scheduler for automatic reconnects: a second request replaces
+        // the pending one instead of stacking, so we never end up with two live
+        // peer connections (which the server sees as an extra client / offer).
+        function scheduleReconnect(ms) {
+            if (_reconnectTimer) clearTimeout(_reconnectTimer);
+            _reconnectTimer = setTimeout(() => {
+                _reconnectTimer = null;
+                connectWebRTC();
+            }, ms);
+        }
+        let inputChannel = null;
+        let mediaStream = new MediaStream();
+
+        function connectWebRTC() {
+            // Cancel any queued reconnect and tear down a previous connection
+            // before creating a new one, so we never run two peer connections
+            // at once.
+            if (_reconnectTimer) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
+            if (pc) { try { pc.close(); } catch (_) {} pc = null; }
+            // A new peer connection carries no mic track until the user enables
+            // it again, so drop any mic stats from the previous session.
+            setMicRowVisible(false);
+
+            // Show the loading indicator while the session is being negotiated.
+            // It stays until the first decoded frame is presented (hideLoading
+            // in the rVFC callback) and turns into an error/timeout message if
+            // the connection never produces a frame.
+            showLoading('正在连接', '首次画面准备中');
+            armLoadingTimeout(15000);
+
+            pc = new RTCPeerConnection({
+                // No STUN/TURN: this is a LAN connection and host candidates are
+                // enough.  A public STUN entry (previously stun.l.google.com)
+                // cannot be resolved on an offline network and blocked ICE
+                // gathering for its full timeout before the offer was sent.
+                iceServers: []
+            });
+
+            // Add transceiver for receiving video
+            pc.addTransceiver('video', { direction: 'recvonly' });
+
+            // Audio transceiver: sendrecv to support both playback (server→client) and mic (client→server)
+            pc.addTransceiver('audio', { direction: 'sendrecv' });
+
+            // Create data channel for input events
+            inputChannel = pc.createDataChannel('input', { ordered: true });
+            // Server messages are JSON text frames; accept binary frames too so
+            // an older server build cannot silently break the channel.
+            inputChannel.binaryType = 'arraybuffer';
+
+            inputChannel.onopen = () => {
+                dlog('input data channel open');
+                detectHWDecode();
+            };
+
+            inputChannel.onclose = () => {
+                dlog('input data channel closed');
+            };
+
+            inputChannel.onmessage = (ev) => {
+                try {
+                    let raw = ev.data;
+                    if (raw instanceof ArrayBuffer) raw = new TextDecoder().decode(raw);
+                    const msg = JSON.parse(raw);
+                    if (msg.type === 'server_info' && msg.encode) {
+                        _serverEncode = msg.encode;
+                        updateTooltip();
+                        dlog('server encoder: ' + msg.encode);
+                    } else if (msg.type === 'clipboard') {
+                        // Server clipboard changed -> set the local clipboard
+                        dlog('clipboard <- server (' + (msg.text ? msg.text.length : 0) + ' chars)');
+                        writeLocalClipboard(msg.text);
+                    }
+                } catch(_) {}
+            };
+
+            pc.onnegotiationneeded = (e) => {
+                dlog('!!! onnegotiationneeded fired - addTrack created a new transceiver, renegotiation required');
+                // Note: server doesn't support renegotiation (creates new PC per offer)
+                // If this fires, mic won't work without server-side renegotiation support
+            };
+
+            pc.ontrack = (event) => {
+                dlog('got track: ' + event.track.kind + ', id=' + event.track.id + ', streams: ' + event.streams.length);
+
+                if (event.track.kind === 'video') {
+                    mediaStream.addTrack(event.track);
+                    video.srcObject = mediaStream;
+                    video.play().catch(e => dlog('play error: ' + e.message));
+                    dlog('video track added to mediaStream');
+
+                    // Fallback for browsers without requestVideoFrameCallback:
+                    // the first available frame flips readyState to >= 2 and
+                    // gives the element a real size.  Dismiss the loading
+                    // overlay only then, never on metadata alone.
+                    video.addEventListener('loadeddata', () => {
+                        if (video.videoWidth > 0) hideLoading();
+                    }, { once: true });
+
+                    // The browser sizes its playout buffer for the public
+                    // internet (100-300 ms).  On a LAN we want the minimum:
+                    // playoutDelayHint / jitterBufferTarget = 0 tell Chrome to
+                    // play frames as soon as they are decodable.
+                    try {
+                        const recv = pc.getReceivers().find(r => r.track && r.track.kind === 'video');
+                        if (recv) {
+                            recv.playoutDelayHint = 0;
+                            recv.jitterBufferTarget = 0;
+                            dlog('video playout delay hint set to 0');
+                        }
+                    } catch (_) {}
+                } else if (event.track.kind === 'audio') {
+                    _audioTrack = true;
+                    mediaStream.addTrack(event.track);
+
+                    // Chromium syncs video playback to the audio playout clock.
+                    // If the audio receiver buffers ~300 ms (its default for a
+                    // stream it cannot classify), the video is held back by the
+                    // same amount — measured: video jitter buffer 291 ms with
+                    // audio on vs 15 ms with audio off.  Shrinking the audio
+                    // buffer shrinks the video delay too.
+                    try {
+                        const arecv = pc.getReceivers().find(r => r.track && r.track.kind === 'audio');
+                        if (arecv) {
+                            arecv.playoutDelayHint = 0;
+                            arecv.jitterBufferTarget = 0;
+                            dlog('audio playout delay hint set to 0');
+                        }
+                    } catch (_) {}
+
+                    if (!video.srcObject) {
+                        video.srcObject = mediaStream;
+                    }
+                    dlog('audio track added to mediaStream, total tracks: ' + mediaStream.getTracks().length);
+
+                    // The element starts muted only to satisfy the autoplay policy.
+                    // The user already clicked to connect, so we are allowed to
+                    // unmute here — otherwise "no sound" looks like a broken server.
+                    if (_muted) {
+                        _muted = false;
+                        video.muted = false;
+                        video.play().catch(e => dlog('play after auto-unmute error: ' + e.message));
+                        updateAudioIcon();
+                        dlog('audio track received - auto-unmuted (user gesture present)');
+                    }
+
+                    updateTooltip();
+                }
+            };
+
+            // Monitor connection state
+            pc.onconnectionstatechange = () => {
+                const state = pc.connectionState;
+                dlog('connection state: ' + state);
+                switch (state) {
+                    case 'connected':
+                        updateStatus('connected');
+                        $('error').style.display = 'none';
+                        // Still waiting for the first frame: keep the spinner
+                        // but tell the user the session itself is up.
+                        if (!_everFrame) showLoading('已连接', '正在接收首帧…');
+                        break;
+                    case 'disconnected':
+                        updateStatus('disconnected');
+                        scheduleReconnect(3000);
+                        break;
+                    case 'failed':
+                        updateStatus('failed');
+                        failLoading('连接失败', '正在自动重试…');
+                        scheduleReconnect(3000);
+                        break;
+                }
+            };
+
+            pc.oniceconnectionstatechange = () => {
+                dlog('ICE state: ' + pc.iceConnectionState);
+            };
+
+            // Create offer and send to server
+            pc.createOffer().then(offer => {
+                return pc.setLocalDescription(offer);
+            }).then(() => {
+                return new Promise(resolve => {
+                    if (pc.iceGatheringState === 'complete') {
+                        resolve();
+                    } else {
+                        const checkState = () => {
+                            if (pc.iceGatheringState === 'complete') {
+                                pc.removeEventListener('icegatheringstatechange', checkState);
+                                resolve();
+                            }
+                        };
+                        pc.addEventListener('icegatheringstatechange', checkState);
+                        setTimeout(resolve, 2000);
+                    }
+                });
+            }).then(() => {
+                const offer = pc.localDescription;
+                dlog('sending offer to server...');
+                return fetch('/webrtc/offer', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ sdp: offer.sdp, type: offer.type, password: _password || '' })
+                });
+            }).then(resp => {
+                if (resp.status === 401) {
+                    throw new Error('authentication failed: wrong password');
+                }
+                if (!resp.ok) throw new Error('signaling failed: ' + resp.status);
+                return resp.json();
+            }).then(answer => {
+                dlog('got answer from server, encoder=' + (answer.encoder || 'unknown'));
+                if (answer.encoder) {
+                    _serverEncode = answer.encoder;
+                    updateTooltip();
+                }
+                return pc.setRemoteDescription(new RTCSessionDescription(answer));
+            }).then(() => {
+                dlog('WebRTC connection established');
+            }).catch(err => {
+                dlog('WebRTC error: ' + err.message);
+                updateStatus('error');
+                if (err.message.includes('authentication')) {
+                    failLoading('密码错误', '请重新输入密码…');
+                    alert('Wrong password. Please try again.');
+                    promptPassword();
+                    scheduleReconnect(500);
+                } else {
+                    failLoading('连接失败', '正在自动重试…');
+                    scheduleReconnect(3000);
+                }
+            });
+        }
+
+        // ========================================
+        // FPS & stats tracking
+        // ========================================
+        let frameCnt = 0, lastFpsT = performance.now();
+        let statsT = 0;
+
+        if ('requestVideoFrameCallback' in HTMLVideoElement.prototype) {
+            function onVideoFrame(now, metadata) {
+                // First presented frame: tear down the loading overlay.
+                if (!_everFrame) hideLoading();
+                frameCnt++;
+                const elapsed = now - lastFpsT;
+                if (elapsed >= 1000) {
+                    _fps = Math.round(frameCnt * 1000 / elapsed);
+                    frameCnt = 0;
+                    lastFpsT = now;
+                    updateTooltip();
+                }
+                video.requestVideoFrameCallback(onVideoFrame);
+            }
+            video.requestVideoFrameCallback(onVideoFrame);
+        } else {
+            setInterval(() => {
+                if (video.getVideoPlaybackQuality) {
+                    const q = video.getVideoPlaybackQuality();
+                    const total = q.totalVideoFrames || 0;
+                    const now = performance.now();
+                    if (statsT > 0) {
+                        _fps = Math.round((total - statsT) * 1000 / (now - lastFpsT));
+                    }
+                    statsT = total;
+                    lastFpsT = now;
+                    updateTooltip();
+                }
+            }, 1000);
+        }
+
+        // Get RTT and audio stats from WebRTC stats
+        setInterval(async () => {
+            if (!pc) return;
+            try {
+                const stats = await pc.getStats();
+                stats.forEach(report => {
+                    if (report.type === 'candidate-pair' && report.state === 'succeeded') {
+                        _rtt = Math.round(report.currentRoundTripTime * 1000);
+                    }
+                    if (report.type === 'inbound-rtp' && report.kind === 'video') {
+                        // Average time a frame sits in the receiver's playout
+                        // buffer before it is handed to the decoder.
+                        const emitted = report.jitterBufferEmittedCount || 0;
+                        if (emitted > 0) {
+                            _videoJbMs = (report.jitterBufferDelay || 0) / emitted * 1000;
+                        }
+                        if (_jbPrevCount > 0 && emitted > _jbPrevCount) {
+                            _jbInst = (report.jitterBufferDelay - _jbPrevDelay)
+                                / (emitted - _jbPrevCount) * 1000;
+                        }
+                        _jbPrevDelay = report.jitterBufferDelay || 0;
+                        _jbPrevCount = emitted;
+                        _framesDecoded = report.framesDecoded || 0;
+                        _framesDropped = report.framesDropped || 0;
+                        _framesReceived = report.framesReceived || 0;
+                        _recvGap = _framesReceived - _framesDecoded;
+                        _decodeMs = _framesDecoded > 0 && report.totalDecodeTime
+                            ? report.totalDecodeTime / _framesDecoded * 1000 : 0;
+                        const rv = pc.getReceivers().find(r => r.track && r.track.kind === 'video');
+                        if (rv) _hint = 'p' + (rv.playoutDelayHint === undefined ? '?' : rv.playoutDelayHint)
+                            + '/t' + (rv.jitterBufferTarget === undefined ? '?' : rv.jitterBufferTarget);
+                        if (_dbg) {
+                            _g2gP50 = pct(_g2g, 0.5);
+                            _g2gP95 = pct(_g2g, 0.95);
+                            const line = 'g2g=' + _g2gP50 + '/' + _g2gP95 + 'ms'
+                                + ' jbNow=' + _jbInst.toFixed(0) + 'ms'
+                                + ' backlog=' + _recvGap
+                                + ' dec=' + _decodeMs.toFixed(1) + 'ms'
+                                + ' hint=' + _hint
+                                + ' decoded=' + _framesDecoded
+                                + ' dropped=' + _framesDropped
+                                + ' fps=' + _fps;
+                            dlog('[lat] ' + line);
+                            // Mirror into the tab title and the debug overlay so
+                            // the numbers are readable without opening devtools.
+                            document.title = 'RDP ' + line;
+                            if (_latEl) _latEl.textContent = line;
+                        }
+                    }
+                    if (report.type === 'inbound-rtp' && report.kind === 'audio') {
+                        const packetsReceived = report.packetsReceived || 0;
+                        const packetsLost = report.packetsLost || 0;
+                        const bytesReceived = report.bytesReceived || 0;
+                        if (bytesReceived > 0 && !_audioTrack) {
+                            _audioTrack = true;
+                        }
+                        const now = performance.now();
+                        if (_audioBytesLast > 0 && _audioBytesTime > 0) {
+                            const dt = (now - _audioBytesTime) / 1000;
+                            if (dt > 0) {
+                                const db = bytesReceived - _audioBytesLast;
+                                _audioRate = (db / dt) / 1024;
+                            }
+                        }
+                        _audioBytesLast = bytesReceived;
+                        _audioBytesTime = now;
+                        if (packetsReceived > 0 && packetsReceived % 250 < 50) {
+                            dlog('audio stats: packets=' + packetsReceived + ', lost=' + packetsLost + ', bytes=' + bytesReceived + ', rate=' + _audioRate.toFixed(1) + 'KB/s');
+                        }
+                    }
+                    // Mic uplink: only while we actually attached a track.  A
+                    // negotiated sendrecv sender without a local track is still
+                    // reported by Chrome as outbound-rtp with packetsSent=0, so
+                    // the stat alone must not make the row appear.  `mediaType`
+                    // is the older alias of `kind` in some Chromium builds.
+                    if (report.type === 'outbound-rtp' && _micEnabled
+                        && (report.kind === 'audio' || report.mediaType === 'audio')) {
+                        if (!_micRowShown) setMicRowVisible(true);
+                        const packetsSent = report.packetsSent || 0;
+                        const bytesSent = report.bytesSent || 0;
+                        const mnow = performance.now();
+                        if (_micSampleTime > 0) {
+                            const dt = (mnow - _micSampleTime) / 1000;
+                            if (dt > 0) {
+                                _micPps = Math.max(0, (packetsSent - _micPacketsLast) / dt);
+                                _micRate = Math.max(0, ((bytesSent - _micBytesLast) / dt) / 1024);
+                            }
+                        }
+                        _micPacketsLast = packetsSent;
+                        _micBytesLast = bytesSent;
+                        _micSampleTime = mnow;
+                    }
+                });
+                updateTooltip();
+            } catch (_) {}
+        }, 2000);
+
+        // Track video resolution
+        video.addEventListener('resize', () => {
+            _res = `${video.videoWidth}x${video.videoHeight}`;
+            updateTooltip();
+        });
+
+        // ========================================
+        // Input
+        // ========================================
+        function send(obj) {
+            if (inputChannel && inputChannel.readyState === 'open') {
+                inputChannel.send(JSON.stringify(obj));
+            }
+        }
+
+        // ---- Clipboard sync ----
+        // navigator.clipboard only exists in a secure context (https / localhost).
+        // This page is normally opened over plain http on a LAN IP, where the API
+        // is undefined and the old code failed silently in both directions.
+        // Fallbacks: execCommand('copy') for writing, and the paste event
+        // (Ctrl+V inside the page) for reading.
+        const clipApi = (navigator.clipboard && navigator.clipboard.readText) ? navigator.clipboard : null;
+        let _clipLast = '';
+        let _clipNoted = false;
+
+        function clipNote(msg) {
+            dlog('clipboard: ' + msg);
+            if (_clipNoted) return;
+            _clipNoted = true;
+            console.warn('[clipboard] ' + msg);
+        }
+
+        // Local -> remote, deduped so the poll below does not resend.
+        function sendClip(text) {
+            if (!text || text === _clipLast) return;
+            _clipLast = text;
+            send({ type: 'clipboard', text });
+            dlog('clipboard -> server (' + text.length + ' chars)');
+        }
+
+        // Remote -> local, with an execCommand fallback for insecure contexts.
+        function writeLocalClipboard(text) {
+            if (!text) return;
+            _clipLast = text;   // do not echo it straight back to the server
+            if (clipApi) {
+                clipApi.writeText(text)
+                    .then(() => dlog('clipboard <- server (' + text.length + ' chars)'))
+                    .catch(e => { clipNote('write blocked by the browser: ' + e.message); legacyClipWrite(text); });
+            } else {
+                legacyClipWrite(text);
+            }
+        }
+
+        function legacyClipWrite(text) {
+            try {
+                const ta = document.createElement('textarea');
+                ta.value = text;
+                ta.style.position = 'fixed';
+                ta.style.top = '-9999px';
+                document.body.appendChild(ta);
+                ta.select();
+                const ok = document.execCommand('copy');
+                ta.remove();
+                if (ok) dlog('clipboard <- server via execCommand (' + text.length + ' chars)');
+                else clipNote('writing needs https/localhost or a click inside the page');
+            } catch (e) {
+                clipNote('write failed: ' + e.message);
+            }
+        }
+
+        // Read the local clipboard and push it to the server.  Needs the async
+        // API (secure context); otherwise Ctrl+V inside the page is the only path.
+        function readLocalClipboard() {
+            if (!clipApi) {
+                clipNote('reading needs https/localhost — press Ctrl+V in this page to send text');
+                return;
+            }
+            clipApi.readText()
+                .then(t => { if (t) sendClip(t); })
+                .catch(e => clipNote('read blocked by the browser: ' + e.message));
+        }
+
+        // Copies made inside this page.
+        document.addEventListener('copy', () => {
+            setTimeout(readLocalClipboard, 50);
+        });
+
+        // Paste fallback: works without the async Clipboard API.
+        document.addEventListener('paste', (e) => {
+            if (!e.clipboardData) return;
+            const t = e.clipboardData.getData('text');
+            if (t) sendClip(t);
+        });
+
+        // Pick up copies made in other local apps while this tab is focused.
+        setInterval(() => {
+            if (!clipApi || document.hidden || !document.hasFocus()) return;
+            readLocalClipboard();
+        }, 1200);
+
+        // DataChannel heartbeat: keep ICE connection alive during idle
+        setInterval(() => {
+            send({ type: 'ping' });
+        }, 5000);
+
+        function canvasCoords(e) {
+            const r = video.getBoundingClientRect();
+            const va = video.videoWidth / video.videoHeight, ba = r.width / r.height;
+            let rw, rh, ox, oy;
+            if (va > ba) { rw = r.width; rh = r.width / va; ox = 0; oy = (r.height - rh) / 2; }
+            else { rh = r.height; rw = r.height * va; ox = (r.width - rw) / 2; oy = 0; }
+            return {
+                x: Math.max(0, Math.min(video.videoWidth - 1, Math.round((e.clientX - r.left - ox) / rw * video.videoWidth))),
+                y: Math.max(0, Math.min(video.videoHeight - 1, Math.round((e.clientY - r.top - oy) / rh * video.videoHeight))),
+            };
+        }
+
+        function getVideoRect() {
+            const r = video.getBoundingClientRect();
+            const va = video.videoWidth / video.videoHeight, ba = r.width / r.height;
+            let rw, rh, ox, oy;
+            if (va > ba) { rw = r.width; rh = r.width / va; ox = 0; oy = (r.height - rh) / 2; }
+            else { rh = r.height; rw = r.height * va; ox = (r.width - rw) / 2; oy = 0; }
+            return { rw, rh, ox, oy, left: r.left, top: r.top };
+        }
+
+        let cursorEl = $('cursor'), cursorVisible = false;
+        function moveCursor(e) {
+            const vr = getVideoRect();
+            const rx = e.clientX - vr.left, ry = e.clientY - vr.top;
+            if (rx >= vr.ox && rx <= vr.ox + vr.rw && ry >= vr.oy && ry <= vr.oy + vr.rh) {
+                cursorEl.style.display = 'block'; cursorVisible = true;
+                cursorEl.style.left = (e.clientX + 2) + 'px'; cursorEl.style.top = (e.clientY + 2) + 'px';
+            } else {
+                cursorEl.style.display = 'none'; cursorVisible = false;
+            }
+        }
+
+        video.addEventListener('mousemove', e => {
+            const {x, y} = canvasCoords(e);
+            send({ type: 'mouse_move', x, y });
+            moveCursor(e);
+        });
+        video.addEventListener('mouseenter', e => { moveCursor(e); });
+        video.addEventListener('mouseleave', () => { cursorEl.style.display = 'none'; cursorVisible = false; });
+        video.addEventListener('mousedown', e => {
+            if (e.target !== video) return;
+            e.preventDefault();
+            const {x, y} = canvasCoords(e);
+            send({ type: 'mouse_click', button: e.button === 0 ? 'left' : e.button === 2 ? 'right' : 'middle', x, y, action: 'press' });
+        });
+        video.addEventListener('mouseup', e => {
+            if (e.target !== video) return;
+            e.preventDefault();
+            const {x, y} = canvasCoords(e);
+            send({ type: 'mouse_click', button: e.button === 0 ? 'left' : e.button === 2 ? 'right' : 'middle', x, y, action: 'release' });
+        });
+        video.addEventListener('wheel', e => {
+            e.preventDefault();
+            const {x, y} = canvasCoords(e);
+            send({ type: 'mouse_scroll', x, y, delta: -e.deltaY });
+        }, { passive: false });
+        video.addEventListener('contextmenu', e => e.preventDefault());
+
+        // Keyboard
+        window.addEventListener('keydown', e => {
+            if (e.key === 'F11') { e.preventDefault(); toggleFullscreen(); return; }
+            if (e.key === 'Escape' && document.fullscreenElement) { e.preventDefault(); document.exitFullscreen(); return; }
+            if (e.key === 'm' || e.key === 'M') {
+                if (!e.ctrlKey && !e.altKey && !e.metaKey) {
+                    e.preventDefault();
+                    toggleMute();
+                    return;
+                }
+            }
+            // Volume adjustment: +/= to increase, - to decrease
+            if (e.key === '+' || e.key === '=') {
+                if (!e.ctrlKey && !e.altKey && !e.metaKey) {
+                    e.preventDefault();
+                    adjustGain(0.5);
+                    return;
+                }
+            }
+            if (e.key === '-' || e.key === '_') {
+                if (!e.ctrlKey && !e.altKey && !e.metaKey) {
+                    e.preventDefault();
+                    adjustGain(-0.5);
+                    return;
+                }
+            }
+            // Microphone toggle: N key
+            if (e.key === 'n' || e.key === 'N') {
+                if (!e.ctrlKey && !e.altKey && !e.metaKey) {
+                    e.preventDefault();
+                    toggleMic();
+                    return;
+                }
+            }
+            if (e.repeat) return;
+            e.preventDefault();
+            send({ type: 'key', key: e.key, action: 'press' });
+        });
+        window.addEventListener('keyup', e => {
+            if (e.key === 'F11' || (e.key === 'Escape' && document.fullscreenElement)) return;
+            if (e.key === 'm' || e.key === 'M') return;
+            if (e.key === '+' || e.key === '=' || e.key === '-' || e.key === '_') return;
+            if (e.key === 'n' || e.key === 'N') return;
+            e.preventDefault();
+            send({ type: 'key', key: e.key, action: 'release' });
+        });
+
+        // Periodic tooltip update
+        setInterval(updateTooltip, 2000);
+
+        // Password prompt: only when the server actually rejects us (401).
+        // With no --password on the server there is nothing to ask for.
+        function promptPassword() {
+            _password = prompt('Enter connection password:', _password || '') || '';
+            // Persist for this tab so a reload does not 401 again.
+            try {
+                if (_password) sessionStorage.setItem('rd_pw', _password);
+                else sessionStorage.removeItem('rd_pw');
+            } catch (_) {}
+        }
+
+        // Start connection
+        connectWebRTC();
+    })();
+    </script>
+</body>
+</html>

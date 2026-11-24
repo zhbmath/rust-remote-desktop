@@ -1,0 +1,23 @@
+[env]
+CFLAGS_x86_64_pc_windows_gnu = "-DOPENSSL_WINDOWS"
+
+[net]
+retry = 5
+
+[source.crates-io]
+replace-with = "rsproxy-sparse"
+
+[source.rsproxy-sparse]
+registry = "sparse+https://rsproxy.cn/index/"
+
+# 静态链接 C 运行时（UCRT / MinGW 运行时），
+# 使生成的 exe 不再依赖 api-ms-win-crt-*.dll、VCRUNTIME140.dll 等外部运行库，
+# 只依赖 Windows 自带的系统 DLL（kernel32/dxgi/d3d11/ws2_32 等）。
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
