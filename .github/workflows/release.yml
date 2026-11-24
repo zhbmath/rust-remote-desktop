@@ -1,0 +1,103 @@
+name: Build and Release
+
+# 触发方式：
+#   1. 推送 v* tag   -> 创建正式 Release（tag 即所推 tag）
+#   2. Actions 手动  -> 创建预发布 Release（tag 形如 nightly-<短哈希>-<运行号>）
+"on":
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Windows x86_64 release build
+    runs-on: windows-latest
+
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: 1
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-release-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-release-
+
+      - name: Build (release, online)
+        shell: pwsh
+        # 仓库内的 .cargo/config.toml 保持原样：静态 CRT（+crt-static）等编译参数照旧生效，
+        # 因此 CI 产物与本机构建方式一致（profile 与链接方式相同）。
+        # 唯一覆盖：把 crates 镜像从 rsproxy.cn 指向官方 index，避免 GitHub runner 跨洋拉取依赖超时。
+        run: |
+          cargo build --release --locked --config "source.rsproxy-sparse.registry='sparse+https://index.crates.io/'"
+
+      - name: Verify artifact and write SHA-256
+        shell: pwsh
+        run: |
+          $exe = "target/release/remote-desktop.exe"
+          if (-not (Test-Path $exe)) { throw "build artifact not found: $exe" }
+          $size = (Get-Item $exe).Length
+          if ($size -lt 1000000) { throw "artifact looks too small: $size bytes" }
+          $hash = (Get-FileHash -Path $exe -Algorithm SHA256).Hash.ToLower()
+          # 与 sha256sum 兼容的格式：<hash>  <filename>\n
+          [System.IO.File]::WriteAllText("$PWD/remote-desktop.exe.sha256", "$hash  remote-desktop.exe`n")
+          Write-Host "artifact: $exe ($size bytes) sha256=$hash"
+
+      - name: Create release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $sha = "${{ github.sha }}"
+          $short = $sha.Substring(0, 7)
+          $hash = (Get-Content remote-desktop.exe.sha256).Split(" ")[0]
+          $size = (Get-Item target/release/remote-desktop.exe).Length
+
+          $isTag = "${{ github.ref_type }}" -eq "tag"
+          if ($isTag) {
+            $tag = "${{ github.ref_name }}"
+            $title = "Rust Remote Desktop $tag"
+            $mode = "正式版（tag $tag）"
+          } else {
+            $tag = "nightly-$short-${{ github.run_number }}"
+            $title = "Rust Remote Desktop $tag"
+            $mode = "预发布（手动触发，commit $short）"
+          }
+
+          $notes = @(
+            "Windows x86_64 构建产物（GitHub Actions runner 编译）。",
+            "",
+            "- 类型：$mode",
+            "- 提交：$sha",
+            "- 文件：remote-desktop.exe（$size 字节）",
+            "- SHA-256：$hash",
+            "",
+            "校验方式：",
+            "  PowerShell：Get-FileHash .\remote-desktop.exe -Algorithm SHA256",
+            "  Linux/macOS：sha256sum -c remote-desktop.exe.sha256",
+            "",
+            "注意：运行时仍需本机安装 ffmpeg 并具备可用的显卡驱动与桌面会话；本次构建只验证编译通过，未做端到端运行验证。"
+          )
+          $notes | Set-Content -Path release-notes.md -Encoding utf8
+
+          if ($isTag) {
+            gh release create $tag --verify-tag --title $title --notes-file release-notes.md "target/release/remote-desktop.exe" "remote-desktop.exe.sha256"
+          } else {
+            gh release create $tag --target $sha --prerelease --title $title --notes-file release-notes.md "target/release/remote-desktop.exe" "remote-desktop.exe.sha256"
+          }

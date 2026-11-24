@@ -256,6 +256,36 @@ cargo build --release --offline
 .\build.ps1 -Platform windows -BuildType release
 ```
 
+### 4.5 CI 构建与 Releases
+
+仓库配置了 GitHub Actions（[.github/workflows/release.yml](.github/workflows/release.yml)），在 GitHub 托管的 Windows runner 上编译 `remote-desktop.exe` 并发布到 Releases，无需本机编译环境。
+
+触发方式：
+
+| 触发 | 结果 |
+| --- | --- |
+| 推送 `v*` tag | 创建**正式** Release，tag 即所推 tag |
+| Actions 页面手动 `Run workflow` | 创建**预发布** Release，tag 形如 `nightly-<短哈希>-<运行号>` |
+
+打 tag 出正式版：
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+Release 附件：
+
+- `remote-desktop.exe`：Windows x86_64 可执行文件，按 `.cargo/config.toml` 静态链接 CRT（不需要 `VCRUNTIME140.dll` / `api-ms-win-crt-*.dll`）
+- `remote-desktop.exe.sha256`：格式为 `<sha256>  remote-desktop.exe`，Linux/macOS/Git Bash 可 `sha256sum -c remote-desktop.exe.sha256`，Windows 可 `Get-FileHash .\remote-desktop.exe -Algorithm SHA256` 对照
+- Release 说明中同样写明该产物的 SHA-256 与字节数
+
+说明：
+
+- CI 不修改 `.cargo/config.toml`，`+crt-static` 与 `Cargo.toml` 的 release profile（LTO、strip、panic=abort）原样生效；唯一的覆盖是把 crates 镜像从 `rsproxy.cn` 指向官方 index，只是加快依赖下载，不影响产物。
+- 本机工具链是 `x86_64-pc-windows-gnu`（MinGW），CI 使用 runner 默认的 `x86_64-pc-windows-msvc`：两者静态 CRT 与 profile 相同，但不是同一个编译器。需要与本机完全一致时，请在本机执行 `cargo build --release --target x86_64-pc-windows-msvc`。
+- runner 没有 GPU、也没有交互式桌面会话，CI **只证明编译通过**，不会做采集/编码/WebRTC 的端到端验证；产物在目标机器上运行仍需安装 `ffmpeg`、具备可用显卡驱动与已登录的桌面会话。
+
 ---
 
 ## 5. 使用方法
