@@ -260,7 +260,7 @@ cargo build --release --offline
 
 ### 4.5 CI 构建与 Releases
 
-仓库配置了 GitHub Actions（[.github/workflows/release.yml](.github/workflows/release.yml)），在 GitHub 托管的 Windows runner 上编译 `remote-desktop.exe` 并发布到 Releases，无需本机编译环境。
+仓库配置了 GitHub Actions（[.github/workflows/release.yml](.github/workflows/release.yml)），在 GitHub 托管的 Windows runner 上编译 `remote-desktop.exe`，打成 zip 后发布到 Releases，无需本机编译环境。
 
 触发方式：
 
@@ -278,9 +278,9 @@ git push origin v0.1.0
 
 Release 附件：
 
-- `remote-desktop.exe`：Windows x86_64 可执行文件，按 `.cargo/config.toml` 静态链接 CRT（不需要 `VCRUNTIME140.dll` / `api-ms-win-crt-*.dll`）
-- `remote-desktop.exe.sha256`：格式为 `<sha256>  remote-desktop.exe`，Linux/macOS/Git Bash 可 `sha256sum -c remote-desktop.exe.sha256`，Windows 可 `Get-FileHash .\remote-desktop.exe -Algorithm SHA256` 对照
-- Release 说明中同样写明该产物的 SHA-256 与字节数
+- `remote-desktop-windows-x86_64.zip`：压缩包内只有一个 `remote-desktop.exe`（Windows x86_64，按 `.cargo/config.toml` 静态链接 CRT，不需要 `VCRUNTIME140.dll` / `api-ms-win-crt-*.dll`）。以 zip 形式发布是为了避免部分系统/浏览器直接下载裸 `.exe` 时弹警告或拦截。
+- `remote-desktop-windows-x86_64.zip.sha256`：格式为 `<sha256>  remote-desktop-windows-x86_64.zip`，校验的是 **zip 本身**（不是解压后的 exe）；Linux/macOS/Git Bash 可 `sha256sum -c remote-desktop-windows-x86_64.zip.sha256`，Windows 可 `Get-FileHash .\remote-desktop-windows-x86_64.zip -Algorithm SHA256` 对照
+- Release 说明中同样写明该 zip 的 SHA-256、zip 字节数以及包内 exe 的字节数
 
 说明：
 

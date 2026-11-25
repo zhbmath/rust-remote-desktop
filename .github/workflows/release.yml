@@ -52,17 +52,25 @@ jobs:
         run: |
           cargo build --release --locked
 
-      - name: Verify artifact and write SHA-256
+      - name: Package into zip and write SHA-256
         shell: pwsh
+        # 发布 zip 而不是裸 exe：部分系统/浏览器对直接下载的 .exe 会拦截或弹警告。
+        # zip 内只有一个 remote-desktop.exe，位于压缩包根目录；校验和针对 zip 本身。
         run: |
           $exe = "target/release/remote-desktop.exe"
           if (-not (Test-Path $exe)) { throw "build artifact not found: $exe" }
-          $size = (Get-Item $exe).Length
-          if ($size -lt 1000000) { throw "artifact looks too small: $size bytes" }
-          $hash = (Get-FileHash -Path $exe -Algorithm SHA256).Hash.ToLower()
+          $exeSize = (Get-Item $exe).Length
+          if ($exeSize -lt 1000000) { throw "artifact looks too small: $exeSize bytes" }
+
+          $zip = "remote-desktop-windows-x86_64.zip"
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path $exe -DestinationPath $zip -CompressionLevel Optimal
+
+          $zipSize = (Get-Item $zip).Length
+          $hash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLower()
           # 与 sha256sum 兼容的格式：<hash>  <filename>\n
-          [System.IO.File]::WriteAllText("$PWD/remote-desktop.exe.sha256", "$hash  remote-desktop.exe`n")
-          Write-Host "artifact: $exe ($size bytes) sha256=$hash"
+          [System.IO.File]::WriteAllText("$PWD/$zip.sha256", "$hash  $zip`n")
+          Write-Host "package: $zip ($zipSize bytes) sha256=$hash (exe: $exeSize bytes)"
 
       - name: Create release
         shell: pwsh
@@ -71,8 +79,10 @@ jobs:
         run: |
           $sha = "${{ github.sha }}"
           $short = $sha.Substring(0, 7)
-          $hash = (Get-Content remote-desktop.exe.sha256).Split(" ")[0]
-          $size = (Get-Item target/release/remote-desktop.exe).Length
+          $zip = "remote-desktop-windows-x86_64.zip"
+          $hash = (Get-Content "$zip.sha256").Split(" ")[0]
+          $size = (Get-Item $zip).Length
+          $exeSize = (Get-Item target/release/remote-desktop.exe).Length
 
           $isTag = "${{ github.ref_type }}" -eq "tag"
           if ($isTag) {
@@ -86,23 +96,25 @@ jobs:
           }
 
           $notes = @(
-            "Windows x86_64 构建产物（GitHub Actions runner 编译）。",
+            "Windows x86_64 构建产物（GitHub Actions runner 编译），以 zip 形式发布。",
             "",
             "- 类型：$mode",
             "- 提交：$sha",
-            "- 文件：remote-desktop.exe（$size 字节）",
-            "- SHA-256：$hash",
+            "- 文件：$zip（$size 字节），内含 remote-desktop.exe（$exeSize 字节）",
+            "- SHA-256（针对 zip）：$hash",
             "",
             "校验方式：",
-            "  PowerShell：Get-FileHash .\remote-desktop.exe -Algorithm SHA256",
-            "  Linux/macOS：sha256sum -c remote-desktop.exe.sha256",
+            "  PowerShell：Get-FileHash .\$zip -Algorithm SHA256",
+            "  Linux/macOS：sha256sum -c $zip.sha256",
+            "",
+            "使用：解压 zip，运行其中的 remote-desktop.exe（同机需已安装 ffmpeg）。",
             "",
             "注意：运行时仍需本机安装 ffmpeg 并具备可用的显卡驱动与桌面会话；本次构建只验证编译通过，未做端到端运行验证。"
           )
           $notes | Set-Content -Path release-notes.md -Encoding utf8
 
           if ($isTag) {
-            gh release create $tag --verify-tag --title $title --notes-file release-notes.md "target/release/remote-desktop.exe" "remote-desktop.exe.sha256"
+            gh release create $tag --verify-tag --title $title --notes-file release-notes.md "$zip" "$zip.sha256"
           } else {
-            gh release create $tag --target $sha --prerelease --title $title --notes-file release-notes.md "target/release/remote-desktop.exe" "remote-desktop.exe.sha256"
+            gh release create $tag --target $sha --prerelease --title $title --notes-file release-notes.md "$zip" "$zip.sha256"
           }
