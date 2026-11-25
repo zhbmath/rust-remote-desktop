@@ -6,6 +6,7 @@ pass.txt
 
 # Logs
 *.log
+remote-desktop-log.txt
 audio_debug*.log
 rd_*.log
 rd_*.txt

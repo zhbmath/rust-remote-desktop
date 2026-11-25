@@ -133,7 +133,13 @@
 | `--no-audio` | 关闭系统声音采集 | — |
 | `--mic` | 接受浏览器麦克风回传 | 开启 |
 | `--no-mic` | 拒绝浏览器麦克风回传 | — |
+| `--log <PATH>` | 额外把日志追加写入文件（控制台输出保留）；支持 `--log=<PATH>` | `<exe 所在目录>/remote-desktop-log.txt` |
+| `--loglevel <LEVEL>` | 日志级别：`info` / `debug`；`debug` 输出输入事件、帧、队列、信令等详细日志；支持 `--loglevel=<LEVEL>` | `info` |
 | `-h, --help` | 打印帮助并退出 | — |
+
+默认日志路径跟随**可执行文件所在目录**，不是进程当前工作目录。文件以追加（append）模式写入，与控制台**同时**输出，`RUST_LOG` 同时作用于两者；若文件无法创建（权限不足、目录不存在），会打印警告并仅保留控制台日志，不会静默丢弃。
+
+日志级别只有一个来源生效，优先级为 **`RUST_LOG`（环境变量）> `--loglevel` > `info`**：两者同时设置且不同时，`RUST_LOG` 生效并在 stderr 打印一条提示。启动时会打印 `[log] level=debug (source: --loglevel)` 之类的一行，便于确认最终级别来源。
 
 `--hw` 取值与回退链：
 
@@ -154,7 +160,7 @@
 
 | 变量 | 默认值 | 是否仅诊断用 | 作用 |
 | --- | --- | --- | --- |
-| `RUST_LOG` | `info` | 否 | 日志级别（`error` / `warn` / `info` / `debug` / `trace`），支持 `RUST_LOG=webrtc=debug` 这类 env-filter 语法 |
+| `RUST_LOG` | `info` | 否 | 日志级别（`error` / `warn` / `info` / `debug` / `trace`），支持 `RUST_LOG=webrtc=debug` 这类 env-filter 语法；**同时设置时优先于 `--loglevel`** |
 | `RD_LATENCY` | 关闭 | **仅诊断** | 设为 `1` 打开分段延迟埋点，每 5 s 打印各段 P50/P95/Max |
 | `RD_TIMECODE` | 关闭 | **仅诊断** | 设为 `1` 在画面左上角烧录 16 bit 时间码（黑白方块），配合浏览器 `?debug=1` 看玻璃到玻璃延迟；同时会强制打开延迟统计 |
 | `RD_PACE` | `60` | 否（性能调参） | 节拍线程的目标帧率；`0` 关闭节拍，退回阻塞式读取（画面静止时不再重发） |

@@ -1498,11 +1498,68 @@
         // ========================================
         // Input
         // ========================================
+        // Input state that must stay paired: a lost mouseup leaves the remote
+        // button stuck down, and a lost keyup leaves a modifier stuck on.
+        const pressedButtons = new Set();
+        const pressedKeys = new Set();
+        let lastMovePos = { x: 0, y: 0 };
+        let pendingMove = null;
+        let moveRaf = 0;
+        let _inputDropAt = 0;
+        let _inputDropCount = 0;
+
+        function noteInputDropped(type) {
+            _inputDropCount++;
+            const now = Date.now();
+            if (now - _inputDropAt < 2000) return;
+            _inputDropAt = now;
+            dlog('input: dropped ' + _inputDropCount + ' msg(s), channel='
+                + (inputChannel ? inputChannel.readyState : 'null') + ', last=' + type);
+            _inputDropCount = 0;
+        }
+
         function send(obj) {
             if (inputChannel && inputChannel.readyState === 'open') {
                 inputChannel.send(JSON.stringify(obj));
+                return true;
             }
+            noteInputDropped(obj.type);
+            return false;
         }
+
+        // Moves are coalesced to one message per animation frame: they are the
+        // only high-rate traffic and must never queue up in front of a click.
+        function queueMove(x, y) {
+            pendingMove = { x, y };
+            if (moveRaf) return;
+            moveRaf = requestAnimationFrame(() => {
+                moveRaf = 0;
+                const p = pendingMove;
+                pendingMove = null;
+                if (p) send({ type: 'mouse_move', x: p.x, y: p.y });
+            });
+        }
+
+        function buttonName(b) {
+            return b === 0 ? 'left' : b === 2 ? 'right' : 'middle';
+        }
+
+        function releaseAllInput(reason) {
+            if (!pressedButtons.size && !pressedKeys.size) return;
+            pressedButtons.forEach(btn => send({
+                type: 'mouse_click', button: btn,
+                x: lastMovePos.x, y: lastMovePos.y, action: 'release'
+            }));
+            pressedButtons.clear();
+            pressedKeys.forEach(key => send({ type: 'key', key, action: 'release' }));
+            pressedKeys.clear();
+            dlog('input: released all (' + reason + ')');
+        }
+        // Losing focus stops mousemove/mouseup/keyup delivery to the page.
+        window.addEventListener('blur', () => releaseAllInput('blur'));
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) releaseAllInput('hidden');
+        });
 
         // ---- Clipboard sync ----
         // navigator.clipboard only exists in a secure context (https / localhost).
@@ -1629,7 +1686,8 @@
 
         video.addEventListener('mousemove', e => {
             const {x, y} = canvasCoords(e);
-            send({ type: 'mouse_move', x, y });
+            lastMovePos = { x, y };
+            queueMove(x, y);
             moveCursor(e);
         });
         video.addEventListener('mouseenter', e => { moveCursor(e); });
@@ -1638,14 +1696,21 @@
             if (e.target !== video) return;
             e.preventDefault();
             const {x, y} = canvasCoords(e);
-            send({ type: 'mouse_click', button: e.button === 0 ? 'left' : e.button === 2 ? 'right' : 'middle', x, y, action: 'press' });
+            lastMovePos = { x, y };
+            const btn = buttonName(e.button);
+            pressedButtons.add(btn);
+            send({ type: 'mouse_click', button: btn, x, y, action: 'press' });
         });
-        video.addEventListener('mouseup', e => {
-            if (e.target !== video) return;
-            e.preventDefault();
-            const {x, y} = canvasCoords(e);
-            send({ type: 'mouse_click', button: e.button === 0 ? 'left' : e.button === 2 ? 'right' : 'middle', x, y, action: 'release' });
-        });
+        // Release is caught on window with capture: the pointer may leave the
+        // video (toolbar, black bars, second monitor) before the button comes up,
+        // and dropping that mouseup is what makes the remote button stay down.
+        window.addEventListener('mouseup', e => {
+            const btn = buttonName(e.button);
+            if (!pressedButtons.has(btn)) return;
+            pressedButtons.delete(btn);
+            const pos = (e.target === video) ? canvasCoords(e) : lastMovePos;
+            send({ type: 'mouse_click', button: btn, x: pos.x, y: pos.y, action: 'release' });
+        }, true);
         video.addEventListener('wheel', e => {
             e.preventDefault();
             const {x, y} = canvasCoords(e);
@@ -1689,6 +1754,7 @@
             }
             if (e.repeat) return;
             e.preventDefault();
+            pressedKeys.add(e.key);
             send({ type: 'key', key: e.key, action: 'press' });
         });
         window.addEventListener('keyup', e => {
@@ -1697,6 +1763,7 @@
             if (e.key === '+' || e.key === '=' || e.key === '-' || e.key === '_') return;
             if (e.key === 'n' || e.key === 'N') return;
             e.preventDefault();
+            pressedKeys.delete(e.key);
             send({ type: 'key', key: e.key, action: 'release' });
         });
 

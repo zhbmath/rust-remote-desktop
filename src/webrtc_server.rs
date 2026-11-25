@@ -785,28 +785,41 @@ impl WebRtcServerInner {
 
             let clip_last_msg = clip_last_dc.clone();
             dc.on_message(Box::new(move |msg: DataChannelMessage| {
-                if let Ok(text) = String::from_utf8(msg.data.to_vec()) {
-                    if let Ok(event) = serde_json::from_str::<crate::protocol::ClientMessage>(&text) {
-                        match &event {
-                            crate::protocol::ClientMessage::Clipboard { text } => {
-                                // Set local clipboard from client
-                                if let Ok(mut clipboard) = arboard::Clipboard::new() {
-                                    if clipboard.set_text(text.clone()).is_err() {
-                                        log!("[clipboard] failed to set clipboard text");
-                                    } else {
-                                        // Remember it so the watcher does not broadcast
-                                        // the client's own text straight back to everyone.
-                                        if let Ok(mut g) = clip_last_msg.lock() {
-                                            *g = text.clone();
-                                        }
-                                        log!("[clipboard] set local clipboard from client ({} chars)", text.len());
-                                    }
+                let text = match String::from_utf8(msg.data.to_vec()) {
+                    Ok(t) => t,
+                    Err(_) => {
+                        log!(warn, "[input] non-utf8 message from client {} ({} bytes)", id, msg.data.len());
+                        return Box::pin(async {});
+                    }
+                };
+                let event = match serde_json::from_str::<crate::protocol::ClientMessage>(&text) {
+                    Ok(e) => e,
+                    Err(e) => {
+                        // Previously swallowed silently: a version/field mismatch looked
+                        // exactly like "the click was never sent".
+                        let head: String = text.chars().take(120).collect();
+                        log!(warn, "[input] bad message from client {}: {:?} ({})", id, head, e);
+                        return Box::pin(async {});
+                    }
+                };
+                match &event {
+                    crate::protocol::ClientMessage::Clipboard { text } => {
+                        // Set local clipboard from client
+                        if let Ok(mut clipboard) = arboard::Clipboard::new() {
+                            if clipboard.set_text(text.clone()).is_err() {
+                                log!("[clipboard] failed to set clipboard text");
+                            } else {
+                                // Remember it so the watcher does not broadcast
+                                // the client's own text straight back to everyone.
+                                if let Ok(mut g) = clip_last_msg.lock() {
+                                    *g = text.clone();
                                 }
-                            }
-                            _ => {
-                                handle_input_message(event);
+                                log!("[clipboard] set local clipboard from client ({} chars)", text.len());
                             }
                         }
+                    }
+                    _ => {
+                        handle_input_message(event);
                     }
                 }
                 Box::pin(async {})

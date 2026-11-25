@@ -41,7 +41,25 @@ pub fn handle_input_message(msg: ClientMessage) {
             if let Err(e) = sim.handle_message(msg) {
                 log!("[input] error: {:?}", e);
             }
+        } else {
+            log!(warn, "[input] dropped message: input simulator not initialized");
         }
+    }
+}
+
+fn button_label(b: &MouseButton) -> &'static str {
+    match b {
+        MouseButton::Left => "left",
+        MouseButton::Right => "right",
+        MouseButton::Middle => "middle",
+    }
+}
+
+fn button_bit(b: &MouseButton) -> u8 {
+    match b {
+        MouseButton::Left => 1,
+        MouseButton::Right => 2,
+        MouseButton::Middle => 4,
     }
 }
 
@@ -53,6 +71,8 @@ pub struct InputSimulator {
     logical_height: u32,
     client_width: u32,
     client_height: u32,
+    /// Bitmask of buttons currently held down, used to detect lost release/press.
+    pressed_mask: u8,
 }
 
 impl InputSimulator {
@@ -71,6 +91,7 @@ impl InputSimulator {
             logical_height,
             client_width: screen_width,
             client_height: screen_height,
+            pressed_mask: 0,
         })
     }
 
@@ -80,6 +101,32 @@ impl InputSimulator {
     }
 
     pub fn handle_message(&mut self, msg: ClientMessage) -> anyhow::Result<()> {
+        // Clicks are logged at info: they are rare (a few per second at most) and
+        // their absence in the log is otherwise indistinguishable from a lost event.
+        match &msg {
+            ClientMessage::MouseClick {
+                button,
+                x,
+                y,
+                action,
+            } => {
+                log!(
+                    "[input] click {} {:?} at ({}, {})",
+                    button_label(button),
+                    action,
+                    x,
+                    y
+                );
+            }
+            ClientMessage::MouseScroll { x, y, delta } => {
+                log!(debug, "[input] scroll delta={} at ({}, {})", delta, x, y);
+            }
+            ClientMessage::Key { key, action } => {
+                log!(debug, "[input] key {:?} {}", action, key);
+            }
+            _ => {}
+        }
+
         match msg {
             ClientMessage::MouseMove { x, y } => {
                 let (sx, sy) = self.map_coords(x, y);
@@ -93,6 +140,7 @@ impl InputSimulator {
             } => {
                 let (sx, sy) = self.map_coords(x, y);
                 self.enigo.move_mouse(sx, sy, Coordinate::Abs)?;
+                let bit = button_bit(&button);
                 let btn = match button {
                     MouseButton::Left => Button::Left,
                     MouseButton::Right => Button::Right,
@@ -100,9 +148,20 @@ impl InputSimulator {
                 };
                 match action {
                     ClickAction::Press => {
+                        if self.pressed_mask & bit != 0 {
+                            log!(
+                                warn,
+                                "[input] press while already down — an earlier release was lost"
+                            );
+                        }
+                        self.pressed_mask |= bit;
                         self.enigo.button(btn, Press)?;
                     }
                     ClickAction::Release => {
+                        if self.pressed_mask & bit == 0 {
+                            log!(warn, "[input] release without matching press");
+                        }
+                        self.pressed_mask &= !bit;
                         self.enigo.button(btn, Release)?;
                     }
                     ClickAction::Click => {

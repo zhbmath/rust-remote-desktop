@@ -26,7 +26,6 @@ macro_rules! log {
     };
 }
 
-use std::env;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -51,6 +50,81 @@ use capture::X11FallbackCapture;
 use capture::PlatformCapture;
 use ffmpeg_encoder::EncoderType;
 use webrtc_server::WebRtcServer;
+
+/// Writes every log line to stdout (unchanged default) and appends it to a file.
+#[derive(Clone)]
+struct TeeWriter {
+    file: std::sync::Arc<std::sync::Mutex<std::fs::File>>,
+}
+
+impl std::io::Write for TeeWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let _ = std::io::stdout().write_all(buf);
+        if let Ok(mut f) = self.file.lock() {
+            let _ = f.write_all(buf);
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let _ = std::io::stdout().flush();
+        if let Ok(mut f) = self.file.lock() {
+            let _ = f.flush();
+        }
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for TeeWriter {
+    type Writer = TeeWriter;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+/// Resolve the log file path: `--log <PATH>` / `--log=<PATH>`, otherwise
+/// `remote-desktop-log.txt` next to the executable (not the CWD).
+fn resolve_log_path(args: &[String]) -> (std::path::PathBuf, bool) {
+    let mut explicit: Option<String> = None;
+    let mut i = 1;
+    while i < args.len() {
+        if args[i] == "--log" && i + 1 < args.len() {
+            explicit = Some(args[i + 1].clone());
+        } else if let Some(v) = args[i].strip_prefix("--log=") {
+            if !v.is_empty() {
+                explicit = Some(v.to_string());
+            }
+        }
+        i += 1;
+    }
+    if let Some(p) = explicit {
+        return (std::path::PathBuf::from(p), true);
+    }
+    let dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    (dir.join("remote-desktop-log.txt"), false)
+}
+
+/// Resolve `--loglevel <debug|info>` / `--loglevel=<debug|info>`, if given.
+/// `RUST_LOG` still wins when set, so this only supplies the default level.
+fn resolve_log_level(args: &[String]) -> Option<String> {
+    let mut i = 1;
+    while i < args.len() {
+        if args[i] == "--loglevel" && i + 1 < args.len() {
+            return Some(args[i + 1].clone());
+        }
+        if let Some(v) = args[i].strip_prefix("--loglevel=") {
+            if !v.is_empty() {
+                return Some(v.to_string());
+            }
+        }
+        i += 1;
+    }
+    None
+}
 
 fn platform_name() -> &'static str {
     if cfg!(target_os = "windows") {
@@ -79,6 +153,10 @@ OPTIONS:
     --no-audio              Disable system audio capture
     --mic                   Accept client microphone audio         (default: on)
     --no-mic                Reject client microphone audio
+    --log <PATH>            Also append logs to PATH
+                            (default: <dir of executable>/remote-desktop-log.txt)
+    --loglevel <LEVEL>      Log level: info or debug                (default: info)
+                            debug adds input events, frame, queue and signaling detail
     -h, --help              Show this help message
 
     With no --password the server accepts every connection without
@@ -144,6 +222,17 @@ ENVIRONMENT:
     RD_GATHER_WAIT_MS       Max ms to wait for ICE gathering before answering
                            (default 300, 0 = answer immediately with host
                            candidates; raise only if you rely on STUN/TURN)
+
+LOGGING:
+    Logs are written to the console AND appended to a file at the same time.
+    --log <PATH> overrides the file location.  The default path is
+    <directory containing the executable>/remote-desktop-log.txt - it follows
+    the executable, not the current working directory.
+    The level applies to both destinations.  Precedence is
+    RUST_LOG (env) > --loglevel > info; if both RUST_LOG and --loglevel are
+    set, RUST_LOG wins and a note is printed on stderr.  If the file cannot be
+    opened (permissions, missing directory), a warning is printed and logging
+    continues on the console only.
 
 EXAMPLES:
     # Default startup: port 8000, QSV encoder, system audio + mic enabled,
@@ -272,15 +361,95 @@ DEPLOY AS SERVICE:
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+
+    // Log destination must be known before the subscriber is installed, so it is
+    // pre-scanned here; the main argument loop below only consumes --log's value.
+    let (log_path, log_path_explicit) = resolve_log_path(&args);
+    let log_file = match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+    {
+        Ok(f) => Some(std::sync::Arc::new(std::sync::Mutex::new(f))),
+        Err(e) => {
+            // Never drop logs silently: say so on stderr, then keep console output.
+            eprintln!(
+                "[log] cannot open log file {}: {} - continuing with console logging only",
+                log_path.display(),
+                e
+            );
+            None
+        }
+    };
+    let has_log_file = log_file.is_some();
+
     // Initialize structured logging (tracing).
-    // Default level: info.  Override with RUST_LOG=debug / warn / error.
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    tracing_subscriber::fmt()
+    // Level precedence: RUST_LOG (explicit env, keeps existing workflows) >
+    // --loglevel (debug|info) > built-in default "info".  A single level is
+    // resolved here and applied to both console and file; there is no second
+    // independent switch fighting it.
+    let cli_level = resolve_log_level(&args);
+    if let Some(lv) = &cli_level {
+        if !(lv.eq_ignore_ascii_case("debug") || lv.eq_ignore_ascii_case("info")) {
+            eprintln!(
+                "[log] invalid --loglevel '{}': expected 'debug' or 'info'. Run with --help for details.",
+                lv
+            );
+            std::process::exit(1);
+        }
+    }
+    let env_level = std::env::var("RUST_LOG")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let (effective_level, level_source) = match (env_level, cli_level) {
+        (Some(env_lv), Some(cli_lv)) => {
+            if !env_lv.eq_ignore_ascii_case(&cli_lv) {
+                eprintln!(
+                    "[log] RUST_LOG={} overrides --loglevel {} (env takes precedence)",
+                    env_lv, cli_lv
+                );
+            }
+            (env_lv, "RUST_LOG")
+        }
+        (Some(env_lv), None) => (env_lv, "RUST_LOG"),
+        (None, Some(cli_lv)) => (cli_lv, "--loglevel"),
+        (None, None) => ("info".to_string(), "default"),
+    };
+    let filter = tracing_subscriber::EnvFilter::try_new(&effective_level).unwrap_or_else(|e| {
+        eprintln!(
+            "[log] invalid log filter '{}': {} - falling back to info",
+            effective_level, e
+        );
+        tracing_subscriber::EnvFilter::new("info")
+    });
+    let builder = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_target(false)
-        .with_thread_ids(false)
-        .init();
+        .with_thread_ids(false);
+    match log_file {
+        Some(file) => builder.with_writer(TeeWriter { file }).init(),
+        None => builder.init(),
+    }
+
+    if has_log_file {
+        tracing::info!(
+            "[log] appending to {} (explicit={}), console output kept",
+            log_path.display(),
+            log_path_explicit
+        );
+    } else {
+        tracing::warn!(
+            "[log] file logging disabled for {} (open failed), console only",
+            log_path.display()
+        );
+    }
+
+    tracing::info!(
+        "[log] level={} (source: {})",
+        effective_level,
+        level_source
+    );
 
     // Opt-in latency instrumentation (RD_LATENCY=1).  Off by default: each
     // sample point is one relaxed atomic load.
@@ -288,8 +457,6 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!("[lat] instrumentation enabled (RD_LATENCY=1)");
         latency::spawn_reporter(60);
     }
-
-    let args: Vec<String> = env::args().collect();
 
     // Load config file (if present); CLI args override config values.
     let file_cfg = match Config::load() {
@@ -420,6 +587,26 @@ async fn main() -> anyhow::Result<()> {
                     std::process::exit(1);
                 }
             }
+            "--log" => {
+                // Already consumed by resolve_log_path() before logging was set up;
+                // here we only skip the value so it is not reported as unknown.
+                i += 1;
+                if i >= args.len() {
+                    log!("[main] --log requires a file path. Run with --help for details.");
+                    std::process::exit(1);
+                }
+            }
+            s if s.starts_with("--log=") => {}
+            "--loglevel" => {
+                // Already consumed by resolve_log_level() before logging was set up;
+                // here we only skip the value so it is not reported as unknown.
+                i += 1;
+                if i >= args.len() {
+                    log!("[main] --loglevel requires a value (debug|info). Run with --help for details.");
+                    std::process::exit(1);
+                }
+            }
+            s if s.starts_with("--loglevel=") => {}
             other => {
                 log!("[main] unknown option '{}'. Run with --help for details.", other);
                 std::process::exit(1);
