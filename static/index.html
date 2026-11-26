@@ -1685,6 +1685,10 @@
         }
 
         video.addEventListener('mousemove', e => {
+            // Before the first frame videoWidth/videoHeight are 0 and the contain
+            // math yields NaN, which JSON-serializes to `null` and the server
+            // rejects. Skip until metadata exists.
+            if (!video.videoWidth || !video.videoHeight) return;
             const {x, y} = canvasCoords(e);
             lastMovePos = { x, y };
             queueMove(x, y);
@@ -1694,6 +1698,7 @@
         video.addEventListener('mouseleave', () => { cursorEl.style.display = 'none'; cursorVisible = false; });
         video.addEventListener('mousedown', e => {
             if (e.target !== video) return;
+            if (!video.videoWidth || !video.videoHeight) return;
             e.preventDefault();
             const {x, y} = canvasCoords(e);
             lastMovePos = { x, y };

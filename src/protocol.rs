@@ -20,6 +20,10 @@ pub enum ClientMessage {
     Resize { width: u32, height: u32 },
     #[serde(rename = "clipboard")]
     Clipboard { text: String },
+    /// Keepalive from the page; no side effect. Without this variant the 5s
+    /// heartbeat failed to deserialize and produced a warning every 5s.
+    #[serde(rename = "ping")]
+    Ping,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

@@ -234,6 +234,12 @@ LOGGING:
     opened (permissions, missing directory), a warning is printed and logging
     continues on the console only.
 
+DIAGNOSTICS:
+    --input-selftest        Run synthetic mouse moves + a click through the real
+                            injection path, verify the OS cursor moved, then exit.
+                            Exit codes: 0 = input reaches the desktop, 1 = blocked,
+                            2 = inconclusive (another input source moving the cursor).
+
 EXAMPLES:
     # Default startup: port 8000, QSV encoder, system audio + mic enabled,
     # no password
@@ -450,6 +456,19 @@ async fn main() -> anyhow::Result<()> {
         effective_level,
         level_source
     );
+
+    // Local injection self-test: feed synthetic clicks through the real input
+    // path and check the OS cursor, then exit.  No browser or capture needed.
+    if args.iter().any(|a| a == "--input-selftest") {
+        tracing::info!("[selftest] running input injection self-test");
+        match input::run_selftest() {
+            Ok(code) => std::process::exit(code),
+            Err(e) => {
+                tracing::error!("[selftest] failed: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
 
     // Opt-in latency instrumentation (RD_LATENCY=1).  Off by default: each
     // sample point is one relaxed atomic load.
